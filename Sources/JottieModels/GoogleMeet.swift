@@ -13,17 +13,24 @@ public struct GoogleMeetAnnouncementSettings: Codable, Sendable, Equatable {
 
 public struct GoogleMeetTarget: Codable, Sendable, Equatable {
     public var joinURL: String
-    public var start: Date
-    public var end: Date
-    public var calendarID: String
+    public var start: Date?
+    public var end: Date?
+    public var calendarID: String?
     public init(joinURL: String, start: Date, end: Date, calendarID: String = "") {
         self.joinURL = joinURL; self.start = start; self.end = end; self.calendarID = calendarID
     }
+    public init?(instantLink: String) {
+        guard let url = Self.validatedJoinURL(instantLink.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        self.joinURL = url
+    }
     public var noticeKey: String {
-        Codec.hash("google-meet-notice-v1\n\(Self.validatedJoinURL(joinURL) ?? "")\n\(start.timeIntervalSince1970.rounded(.down))")
+        let url = Self.validatedJoinURL(joinURL) ?? ""
+        if let start { return Codec.hash("google-meet-notice-v1\n\(url)\n\(start.timeIntervalSince1970.rounded(.down))") }
+        return Codec.hash("google-meet-instant-v1\n\(url)")
     }
     public func isCurrent(at date: Date) -> Bool {
-        start.timeIntervalSince1970.isFinite && end.timeIntervalSince1970.isFinite
+        guard let start, let end else { return start == nil && end == nil && calendarID == nil }
+        return calendarID != nil && start.timeIntervalSince1970.isFinite && end.timeIntervalSince1970.isFinite
             && start < end && start <= date.addingTimeInterval(120) && end >= date
     }
     /// Strip account-selection parameters so the invitation and the joined tab match.
@@ -74,6 +81,7 @@ public struct GoogleMeetNoticePresentation: Sendable, Equatable {
     public init(status: String, message: String) { self.status = status; self.message = message }
     public var label: String {
         switch status {
+        case "needs-link": "Instant Google Meet? Link the joined call to send the recording notice."
         case "waiting": "Google Meet notice: waiting for the browser companion in the matching call."
         case "sending": "Sending recording notice to Google Meet…"
         case "sent": "Recording notice sent to Google Meet."
@@ -84,4 +92,5 @@ public struct GoogleMeetNoticePresentation: Sendable, Equatable {
         }
     }
     public var canCopy: Bool { status != "sent" && status != "sending" }
+    public var canLink: Bool { status == "needs-link" }
 }

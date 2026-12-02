@@ -117,10 +117,10 @@ public final class GoogleMeetNoticeBridge: @unchecked Sendable {
               live.processID > 0, kill(live.processID, 0) == 0,
               !live.paused, snapshot.target.isCurrent(at: now()),
               snapshot.announcement.enabled, snapshot.announcement.isValid,
-              snapshot.selectedCalendarIDs.contains(snapshot.target.calendarID),
-              let settings = try? Codec.decode(LibrarySettings.self, from: Data(contentsOf: root.appendingPathComponent("settings.json")))
+              let settings = try? Codec.decode(LibrarySettings.self, from: Data(contentsOf: root.appendingPathComponent("settings.json"))),
+              settings.googleMeetAnnouncement == snapshot.announcement
         else { return false }
-        return settings.googleMeetAnnouncement == snapshot.announcement
-            && settings.selectedCalendarIDs == snapshot.selectedCalendarIDs
+        guard let calendarID = snapshot.target.calendarID else { return true }
+        return settings.selectedCalendarIDs == snapshot.selectedCalendarIDs && settings.selectedCalendarIDs.contains(calendarID)
     }
 }

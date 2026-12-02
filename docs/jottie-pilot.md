@@ -9,7 +9,7 @@ summary reference failures from provider failures. See [Processing pipeline](pro
 
 ## Google Workspace compatibility
 
-Google Calendar uses the existing selected-calendar EventKit integration after the Google account is synced through macOS Internet Accounts. A separate opt-in Google Meet notice and bundled Brave/Chrome/Edge companion can post the saved plain-text notice into a matching joined call after recording starts. Microsoft calendars, Teams notices and file publishing remain independent. The companion uses short-lived recording authorization and durable per-occurrence reservations; unsupported chat controls and uncertain delivery use manual copying. See [Google setup, scope and validation](jottie-google.md). Live Google consent, installed browser-host discovery and actual Meet chat delivery remain separate checks.
+Google Calendar uses the existing selected-calendar EventKit integration after the Google account is synced through macOS Internet Accounts. A separate opt-in Google Meet notice and bundled Brave/Chrome/Edge companion can post the saved plain-text notice into a matching joined call after recording starts. For an instant call, link the joined Meet URL from the recording bar. Microsoft calendars, Teams notices and file publishing remain independent. The companion uses short-lived recording authorization and durable reservations. See [Google setup, scope and validation](jottie-google.md). Live Google consent, installed browser-host discovery and actual Meet chat delivery remain separate checks.
 
 ## Teams recording announcements — 18 November 2026
 

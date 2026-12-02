@@ -67,6 +67,10 @@ import JottieMCP
             })
             model.onCopyGoogleMeetNotice = { [weak self] in self?.googleMeetNotices?.useManualNotice() }
             model.onDismissGoogleMeetNotice = { [weak self] in self?.capture.googleMeetNotice = nil; self?.publishCapture() }
+            model.onLinkInstantGoogleMeet = { [weak self] link in
+                guard let notices = self?.googleMeetNotices else { throw JottieError.unavailable("Google Meet notices are unavailable.") }
+                try await notices.linkInstantMeeting(link)
+            }
             model.onCaptureSettings = onCaptureSettings; model.onRecord = onRecord
             model.onPause = onPause; model.onAutoRecord = onAutoRecord; model.onLive = onLive
             model.onDismissTeamsNotice = { [weak self] in self?.capture.teamsNotice = nil; self?.publishCapture() }

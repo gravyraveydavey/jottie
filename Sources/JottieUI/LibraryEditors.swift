@@ -322,8 +322,9 @@ import JottieKnowledge
                 Button("Open synced calendar list…") { model.integrationSettingsSection = "Calendars" }
             }
             JottieSection(title: "Google Meet recording notice", icon: "bubble.left") {
+                googleMeetBrowserSetup
                 Toggle("Automatically announce recording in Google Meet chat", isOn: $model.settings.googleMeetAnnouncement.enabled).toggleStyle(.switch)
-                description("Requires Jottie's browser companion in Brave, Chrome or Edge on this Mac. It posts once per scheduled occurrence into the matching joined Meet call, using the Google account signed into that tab. Recording must have started and one invitation from your selected calendars must match. Pausing or stopping recording prevents a new send.")
+                description("For a scheduled Meet, join the call and start recording. For an instant meeting such as meet.new, join and start recording, then choose Link this Meet in Jottie’s recording bar and paste the call’s meet.google.com address.")
                 HStack {
                     Text("Announcement message").font(JottieStyle.font(13, .medium))
                     Spacer()
@@ -340,14 +341,13 @@ import JottieKnowledge
                     Text("Enter a message of 1–\(GoogleMeetAnnouncementSettings.messageLimit) characters when notices are enabled.")
                         .font(JottieStyle.font(12)).foregroundStyle(.red)
                 }
-                googleMeetBrowserSetup
-                description("The companion supports recognizable English Meet and embedded Chat controls. If chat is disabled, the page changes, another message is being drafted or delivery is uncertain, use Copy Meet notice in the recording bar and check the chat before sending. Safari and ad-hoc calls use manual copying. No transcript or summary publishing is enabled.")
+                description("The companion uses the Google account signed into the joined tab. If chat is unavailable or delivery is uncertain, check the chat and use Copy Meet notice in the recording bar.")
             }
         }
     }
     private var googleMeetBrowserSetup: some View {
-        let browsers = GoogleMeetCompanionSetup.Browser.allCases.compactMap { browser in
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleIdentifier).map { (browser, $0) }
+        let browsers = GoogleMeetCompanionSetup.Browser.allCases.filter { browser in
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleIdentifier) != nil
         }
         return VStack(alignment: .leading, spacing: 8) {
             if browsers.isEmpty {
@@ -355,9 +355,9 @@ import JottieKnowledge
             } else {
                 HStack(spacing: 10) {
                     Menu("Set up browser companion…") {
-                        ForEach(browsers, id: \.0) { browser, application in
+                        ForEach(browsers) { browser in
                             Button("Set up in \(browser.rawValue)") {
-                                Task { await model.setUpGoogleMeetCompanion(in: browser, application: application) }
+                                model.setUpGoogleMeetCompanion(in: browser)
                             }
                         }
                     }.fixedSize()
@@ -365,7 +365,15 @@ import JottieKnowledge
                         Button("Copy companion folder path") { model.copyGoogleMeetCompanionPath() }
                     }
                 }
-                description("Choose the browser you use for Meet. Jottie opens its Extensions page and copies the folder path. In that browser profile, turn on Developer mode and choose Load unpacked. Press ⇧⌘G, paste the path and open the folder. Reload any open Meet tabs, then enable and save automatic notices here.")
+                if let browser = model.googleMeetCompanionBrowser {
+                    description("\(browser.rawValue) connector prepared. The companion folder path is on your clipboard.")
+                }
+                description("1. Choose the browser you use for Meet above. Jottie prepares its connector and copies the companion folder path.")
+                let addresses = model.googleMeetCompanionBrowser.map { [$0.extensionsAddress] } ?? browsers.map(\.extensionsAddress)
+                description("2. In your Meet browser profile, type \(addresses.joined(separator: " or ")) into the address bar and press Return.")
+                    .textSelection(.enabled)
+                description("3. Turn on Developer mode and choose Load unpacked. Press ⇧⌘G, paste the folder path, press Return, then choose Open. If Jottie’s companion is already listed and enabled, skip this step.")
+                description("4. Reload open Meet tabs. Turn on automatic notices below and choose Save settings.")
             }
         }
     }

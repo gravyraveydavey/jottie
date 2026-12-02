@@ -45,17 +45,23 @@ No separate bot joins the call and no Google token is copied into Jottie.
 
 1. In **Settings → Integrations → Google**, choose **Set up browser companion…**
    and select the browser you use for Meet. Jottie registers its local connector
-   for that browser, opens its Extensions page and copies the folder path.
-2. In your Meet browser profile, enable **Developer mode** and choose **Load
-   unpacked**. Press **Shift–Command–G**, paste the copied path and open the folder.
+   for that browser and copies the folder path.
+2. In your Meet browser profile, type `brave://extensions`, `chrome://extensions`
+   or `edge://extensions` into the address bar. Enable **Developer mode** and
+   choose **Load unpacked**. Press **Shift–Command–G**, paste the copied path,
+   press Return and choose **Open**. If the companion is already listed and enabled,
+   skip loading it again.
    **Copy companion folder path** in Jottie can copy it again. Organisation policy
    may block unpacked extensions or native messaging.
 3. Enable **Automatically announce recording in Google Meet chat**, edit the
    plain-text message if desired and save. The default is the same local
    transcription notice suggested for Teams. Messages may contain newlines and
    emoji, must be nonblank when enabled, and are limited to 2,000 characters.
-4. Reload already-open Meet tabs. Join a scheduled test meeting from one selected
-   calendar, then start recording. Check the recording bar and the actual chat.
+4. Reload already-open Meet tabs. Join a test call and start recording. In a
+   scheduled call, Jottie matches the invitation from a selected calendar. In an
+   instant call started from `meet.new`, copy the actual `meet.google.com` address
+   after joining. Choose **Link this Meet…** in Jottie's recording bar and confirm
+   **Announce in this Meet**. Check the recording bar and the actual chat.
 
 Messages use the Google identity already signed into that Meet tab. Use the
 correct browser profile/account for the meeting. The companion receives only
@@ -70,7 +76,7 @@ the companion in the parent Meet tab.
 Recognizable English Meet or embedded Google Chat controls are required.
 Google Chat composers in a visible iframe inside the joined call are supported
 when their URL and controls can be verified. Non-English, redirected or changed
-controls, disabled chat and ad-hoc meetings fall back to **Copy Meet notice**. The companion never
+controls and disabled chat fall back to **Copy Meet notice**. The companion never
 overwrites an existing draft or sends while the user is editing. If it cannot
 recognize the chat, the recording bar remains waiting with copying available;
 recording itself continues. This DOM integration needs a separate live check
@@ -79,13 +85,14 @@ companion does not assume it shares the legacy in-call chat DOM.
 
 ## Send lifecycle and recovery
 
-The recorder publishes a private, atomic heartbeat only after capture has
-successfully started with one unambiguous Meet invitation. It stops authorization
-when paused, ended, manually copied or calendar access is revoked. The host
-requires a heartbeat at most three seconds old, a live recorder process, a
-current scheduled occurrence, selected-calendar membership and unchanged saved
-Google notice/calendar settings. The browser independently requires visible
-in-call controls and an exact match between the invitation and its tab URL.
+The recorder publishes a private, atomic heartbeat after capture starts and it
+has either one unambiguous Meet invitation or a user-confirmed instant call URL.
+Both routes withdraw authorization when recording pauses, ends or switches to
+manual copying. The host requires a heartbeat at most three seconds old, a live
+recorder process and unchanged Google notice settings. Scheduled notices also
+require current calendar access, a current occurrence and unchanged selected
+calendars. For either route the browser checks for visible in-call controls and
+an exact match between the authorized URL and its tab.
 
 The companion checks eligibility before opening chat, reserves durably before
 drafting, then rechecks recording/consent immediately before clicking Send. A
@@ -96,10 +103,10 @@ stops further automatic posting for that recording; copying does not send it.
 
 Reservations live in `google_meet_notices` in durable `work.sqlite`, separate
 from `teams_notices` and the disposable search index. The key contains the
-canonical Meet URL and scheduled occurrence start. It is shared across tabs and
-browser profiles on this Mac, so restarting recording or switching profiles
-does not repeat the notice; recurring occurrences can announce again. The
-message text is not part of the key.
+canonical Meet URL and, for scheduled calls, the occurrence start. Instant calls
+reserve once per meeting code, including across recording restarts. Reservations
+are shared across tabs and browser profiles on this Mac. Scheduled recurring
+occurrences can announce again. The message text is omitted from the key.
 
 An unacknowledged click, crash, disconnected host or incomplete receipt retains
 its reservation as uncertain. Jottie never retries automatically. A browser

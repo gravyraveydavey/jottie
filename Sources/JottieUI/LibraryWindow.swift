@@ -45,6 +45,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     @ViewState private var sidebarWidth: CGFloat = 248
     @ViewState private var listWidth: CGFloat = 360
     @ViewState private var liveExpanded = false
+    @ViewState private var linkingInstantMeet = false
     @Environment(\.colorScheme) private var systemScheme
     private var isDark: Bool { model.appearance == "dark" || (model.appearance == "system" && systemScheme == .dark) }
     var body: some View {
@@ -240,6 +241,12 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 HStack(alignment: .top) {
                     Text(notice.label).foregroundStyle(JottieStyle.muted).textSelection(.enabled)
                     Spacer()
+                    if notice.canLink, let link = model.onLinkInstantGoogleMeet {
+                        Button("Link this Meet…") { linkingInstantMeet = true }
+                            .buttonStyle(JottieButtonStyle(kind: .outline, compact: true))
+                            .disabled(model.capture.state != .recording)
+                            .popover(isPresented: $linkingInstantMeet) { InstantGoogleMeetNoticeLink(link: link) }
+                    }
                     if notice.canCopy {
                         Button("Copy Meet notice") { model.copyGoogleMeetNotice() }.buttonStyle(JottieButtonStyle(kind: .outline, compact: true))
                     }
@@ -259,6 +266,39 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         else if model.loadingDetail { ProgressView("Loading meeting…") }
         else if let folder = model.selectedFolder { FolderDetailPane(folder: folder, model: model) }
         else { JottieEmpty(title: "Your meetings, connected", message: "Choose a meeting, import transcript folders, or start a recording.") }
+    }
+}
+
+@MainActor private struct InstantGoogleMeetNoticeLink: View {
+    let link: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var url = ""
+    @ViewState private var error: String?
+    @ViewState private var linking = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Link this Google Meet").font(JottieStyle.font(16, .semibold))
+            Text("Copy the address from the joined call and paste it here. Jottie will send your saved recording notice to that call’s chat.")
+                .foregroundStyle(JottieStyle.muted)
+            TextField("https://meet.google.com/abc-defg-hij", text: $url)
+                .textFieldStyle(JottieInputStyle()).accessibilityLabel("Joined Google Meet address").focused($focused)
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Announce in this Meet") {
+                    linking = true
+                    Task {
+                        defer { linking = false }
+                        do { try await link(url); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.buttonStyle(JottieButtonStyle(kind: .primary)).keyboardShortcut(.defaultAction)
+                    .disabled(linking || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(18).frame(width: 400).font(JottieStyle.font(13)).task { focused = true }
     }
 }
 

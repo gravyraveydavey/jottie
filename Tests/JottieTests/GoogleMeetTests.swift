@@ -74,7 +74,8 @@ private func googleFixture() async throws -> (URL, LibraryStore, GoogleMeetNotic
     var next = snapshot; next.sessionID = UUID().uuidString
     try GoogleMeetNoticeBridge.write(next, root: root)
     #expect(try reopened.handle(.init(operation: "claim", url: googleURL, sessionID: next.sessionID)).status == "sent")
-    next.target = googleTarget(googleTime.addingTimeInterval(7 * 86400)); next.updatedAt = next.target.start
+    let nextOccurrence = googleTime.addingTimeInterval(7 * 86400)
+    next.target = googleTarget(nextOccurrence); next.updatedAt = nextOccurrence
     try GoogleMeetNoticeBridge.write(next, root: root)
     let recurring = try GoogleMeetNoticeBridge(root: root, now: { googleTime.addingTimeInterval(7 * 86400) })
     #expect(try recurring.handle(.init(operation: "claim", url: googleURL, sessionID: next.sessionID)).status == "reserved")
@@ -133,9 +134,9 @@ private func googleFixture() async throws -> (URL, LibraryStore, GoogleMeetNotic
     let scripts = try #require(extensionManifest["content_scripts"] as? [[String: Any]])
     #expect(scripts.first?["matches"] as? [String] == ["https://meet.google.com/*", "https://chat.google.com/*"])
     for (browser, directory, page) in [
-        (GoogleMeetCompanionSetup.Browser.brave, "BraveSoftware/Brave-Browser", "brave://extensions/"),
-        (.chrome, "Google/Chrome", "chrome://extensions/"),
-        (.edge, "Microsoft Edge", "edge://extensions/"),
+        (GoogleMeetCompanionSetup.Browser.brave, "BraveSoftware/Brave-Browser", "brave://extensions"),
+        (.chrome, "Google/Chrome", "chrome://extensions"),
+        (.edge, "Microsoft Edge", "edge://extensions"),
     ] {
         let file = home.appendingPathComponent("Library/Application Support/\(directory)/NativeMessagingHosts/com.jottie.google_meet.json")
         if browser != .brave {
@@ -143,7 +144,7 @@ private func googleFixture() async throws -> (URL, LibraryStore, GoogleMeetNotic
             let prepared = try GoogleMeetCompanionSetup.prepare(for: browser, home: home, executable: executable)
             #expect(prepared.path == folder.path)
         }
-        #expect(browser.extensionsURL.absoluteString == page)
+        #expect(browser.extensionsAddress == page)
         let host = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         let origins = try #require(host["allowed_origins"] as? [String])
         #expect(origins.count == 1 && origins[0].range(of: #"^chrome-extension://[a-p]{32}/$"#, options: .regularExpression) != nil)

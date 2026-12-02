@@ -16,7 +16,7 @@ enum GoogleMeetCompanionSetup {
             case .edge: "com.microsoft.edgemac"
             }
         }
-        var extensionsURL: URL { URL(string: "\(rawValue.lowercased())://extensions/")! }
+        var extensionsAddress: String { "\(rawValue.lowercased())://extensions" }
         var supportDirectory: String {
             switch self {
             case .brave: "BraveSoftware/Brave-Browser"

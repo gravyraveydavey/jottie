@@ -58,6 +58,57 @@ import JottieLibrary
     #expect(meeting.googleMeetTarget == nil)
 }
 
+@Test @MainActor func googleMeetInstantCallRequiresAnExplicitLinkAndAnActiveRecording() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("jottie-instant-meet-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try LibraryStore(root: root)
+    var settings = LibrarySettings()
+    settings.googleMeetAnnouncement.enabled = true
+    try await store.saveSettings(settings)
+    let url = "https://meet.google.com/abc-defg-hij"
+    let anotherCall = "https://meet.google.com/xyz-aaaa-bbb"
+    let bridge = try GoogleMeetNoticeBridge(root: root)
+    var presentation: GoogleMeetNoticePresentation?
+    let coordinator = try GoogleMeetNotices(root: root, loadSettings: { try await store.settings() },
+                                            calendarAccess: { false }, onUpdate: { presentation = $0 })
+    func begin() async throws {
+        coordinator.begin(target: nil)
+        for _ in 0..<100 {
+            if presentation?.canLink == true { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("Recording did not offer to link an instant Meet")
+    }
+    func peek(_ url: String) throws -> GoogleMeetBridgeResponse { try bridge.handle(.init(operation: "peek", url: url)) }
+
+    await #expect(throws: JottieError.self) { try await coordinator.linkInstantMeeting(url) }
+    try await begin()
+    #expect(try peek(url).status == "inactive")
+    await #expect(throws: JottieError.self) { try await coordinator.linkInstantMeeting("https://meet.new") }
+    coordinator.update(isRecording: true, isPaused: true)
+    await #expect(throws: JottieError.self) { try await coordinator.linkInstantMeeting(url) }
+    coordinator.update(isRecording: true, isPaused: false)
+    try await coordinator.linkInstantMeeting(" \(url)?authuser=1\n")
+    let ready = try peek(url)
+    #expect(ready.status == "ready")
+    #expect(try peek(anotherCall).status == "inactive")
+    await #expect(throws: JottieError.self) { try await coordinator.linkInstantMeeting(anotherCall) }
+    let claim = try bridge.handle(.init(operation: "claim", url: url, sessionID: ready.sessionID))
+    #expect(claim.status == "reserved")
+    let validate = GoogleMeetBridgeRequest(operation: "validate", url: url, sessionID: ready.sessionID, attempt: claim.attempt)
+    coordinator.update(isRecording: true, isPaused: true)
+    #expect(try bridge.handle(validate).status == "inactive")
+    coordinator.update(isRecording: true, isPaused: false)
+    #expect(try bridge.handle(validate).status == "send")
+    let receipt = try bridge.handle(.init(operation: "complete", url: url, sessionID: ready.sessionID, attempt: claim.attempt, outcome: "sent"))
+    #expect(receipt.status == "sent")
+    coordinator.update(isRecording: false, isPaused: false)
+    #expect(try peek(url).status == "inactive")
+    try await begin()
+    try await coordinator.linkInstantMeeting(url)
+    #expect(try peek(url).status == "sent")
+}
+
 @Test func googleMeetNativeFramesHandleUnicodeAndRejectTruncatedAndOversizedData() throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("jottie-google-frame-\(UUID())")
     defer { try? FileManager.default.removeItem(at: path) }

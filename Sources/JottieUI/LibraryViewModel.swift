@@ -121,6 +121,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     @Published public var settings = LibrarySettings()
     @Published public var calendars: [CalendarChoice] = []
     @Published var googleMeetCompanionFolder: URL?
+    @Published var googleMeetCompanionBrowser: GoogleMeetCompanionSetup.Browser?
     @Published public var message: String?
     @Published public var working = false
     @Published public private(set) var updatingAllSummaries = false
@@ -239,6 +240,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public var onCopyTeamsNotice: (() -> Void)?
     public var onCopyGoogleMeetNotice: (() -> Void)?
     public var onDismissGoogleMeetNotice: (() -> Void)?
+    public var onLinkInstantGoogleMeet: ((String) async throws -> Void)?
     public var onAutoRecord: (() -> Void)?
     public var onLive: ((Bool) -> Void)?
     public var onImportMedia: (([URL]) -> Void)?
@@ -871,12 +873,11 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         onCopyTeamsNotice?()
         message = "Recording notice copied. Paste it into the meeting chat."
     }
-    func setUpGoogleMeetCompanion(in browser: GoogleMeetCompanionSetup.Browser, application: URL) async {
+    func setUpGoogleMeetCompanion(in browser: GoogleMeetCompanionSetup.Browser) {
         do {
             googleMeetCompanionFolder = try GoogleMeetCompanionSetup.prepare(for: browser)
+            googleMeetCompanionBrowser = browser
             copyGoogleMeetCompanionPath()
-            _ = try await NSWorkspace.shared.open([browser.extensionsURL], withApplicationAt: application,
-                                                   configuration: NSWorkspace.OpenConfiguration())
         } catch { message = error.localizedDescription }
     }
     func copyGoogleMeetCompanionPath() {
