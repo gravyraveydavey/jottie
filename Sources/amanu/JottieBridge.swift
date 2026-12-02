@@ -20,6 +20,8 @@ import JottieMCP
     private var captureRoot: URL?
     private var errorMessage: String?
     private var capture = CapturePresentation()
+    private var teamsNotices: TeamsAnnouncementCoordinator?
+    private var googleMeetNotices: GoogleMeetNotices?
     private init() {}
     nonisolated static func mediaImporter(root: URL, libraryRoot: URL? = nil,
                                          normalizer: any MediaNormalizing = MediaNormalizer()) -> MediaImportCoordinator {
@@ -40,8 +42,29 @@ import JottieMCP
             let publisher = try GraphPublisher(tokens: account, root: libraryRoot)
             let coordinator = try KnowledgeCoordinator(store: store, publisher: publisher, defaultSpeakerName: { SpeakerNamer.ownerName()?.name })
             let model = LibraryViewModel(store: store, coordinator: coordinator, account: account, publisher: publisher)
+            let teamsAnnouncer = TeamsAnnouncer(tokens: account, ledger: try TeamsNoticeLedger(root: libraryRoot))
+            teamsNotices = TeamsAnnouncementCoordinator(announcer: teamsAnnouncer, loadSettings: {
+                let settings = try await store.settings()
+                if settings.teamsAnnouncement.enabled && !settings.teamsAnnouncement.accountID.isEmpty {
+                    try account.configure(clientID: settings.microsoftClientID, tenantID: settings.microsoftTenantID)
+                }
+                return settings
+            }, teamsActive: {
+                let settings = Config.autoRecord()
+                let activity = MicActivityMonitor.check(callApps: settings.callApps, ignoring: settings.ignoreApps)
+                return activity.isNativeTeamsOnly
+            }, onUpdate: { [weak self] notice in
+                self?.capture.teamsNotice = notice; self?.publishCapture()
+            })
+            googleMeetNotices = try GoogleMeetNotices(root: libraryRoot, loadSettings: { try await store.settings() }, onUpdate: { [weak self] notice in
+                self?.capture.googleMeetNotice = notice; self?.publishCapture()
+            })
+            model.onCopyGoogleMeetNotice = { [weak self] in self?.googleMeetNotices?.useManualNotice() }
+            model.onDismissGoogleMeetNotice = { [weak self] in self?.capture.googleMeetNotice = nil; self?.publishCapture() }
             model.onCaptureSettings = onCaptureSettings; model.onRecord = onRecord
             model.onPause = onPause; model.onAutoRecord = onAutoRecord; model.onLive = onLive
+            model.onDismissTeamsNotice = { [weak self] in self?.capture.teamsNotice = nil; self?.publishCapture() }
+            model.onCopyTeamsNotice = { [weak self] in self?.teamsNotices?.useManualNotice() }
             model.onImportMedia = onImportMedia; model.onRetryTranscription = onRetryTranscription
             let nativeSettings = NativeCaptureSettings(isBusy: { [weak model] in
                 model?.capture.isRecording == true || model?.capture.transcription != nil
@@ -79,7 +102,18 @@ import JottieMCP
     func showQueue() { window?.model.navigate("queue"); window?.show(); publishCapture() }
     func updateRecording(_ state: MenuBarController.State, elapsed: String?) {
         capture.state = state == .idle ? .idle : state == .paused ? .paused : .recording
+        teamsNotices?.update(isRecording: capture.isRecording, isPaused: capture.state == .paused)
+        googleMeetNotices?.update(isRecording: capture.isRecording, isPaused: capture.state == .paused)
         capture.elapsed = elapsed; publishCapture()
+    }
+    func recordingStarted(target: TeamsMeetingTarget?, googleMeetTarget: GoogleMeetTarget? = nil) {
+        capture.teamsNotice = nil; capture.googleMeetNotice = nil
+        if target != nil && googleMeetTarget != nil {
+            teamsNotices?.begin(target: nil); googleMeetNotices?.begin(target: nil)
+        } else {
+            if googleMeetTarget == nil { teamsNotices?.begin(target: target) }
+            if target == nil { googleMeetNotices?.begin(target: googleMeetTarget) }
+        }
     }
     func updateAutoRecord(enabled: Bool, decision: String?) {
         capture.autoRecord = enabled; capture.autoDecision = decision; publishCapture()
@@ -185,7 +219,11 @@ import JottieMCP
     func showRecordingSettings() {
         showSettings(); window?.model.settingsTab = "Recording"
     }
-    func stop() { ticker?.invalidate(); processing?.cancel(); window?.model.cancelTranscriptCleanup() }
+    func stop() {
+        ticker?.invalidate(); processing?.cancel(); window?.model.cancelTranscriptCleanup()
+        teamsNotices?.update(isRecording: false, isPaused: false)
+        googleMeetNotices?.update(isRecording: false, isPaused: false)
+    }
 }
 
 struct CodexCommand: ParsableCommand {

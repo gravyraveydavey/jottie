@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Jottie Google Meet notices",
+  "version": "0.1.0",
+  "description": "Announce local Jottie recording in the matching Google Meet call.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu7PzPmrxcftjh07i3m2xjQqQi/QJ2rfmwuhBg6g4vJHzl4H4GtrmytOe8DwHRMGPxsDCQZJUjRwMjAkV7CGH1yaSFuOaDmdavj9RcwFB/u+Ly+A8+cSUiMdecBlsKG1QAZta2mPRW6bNf4BkZRL4X4Pna4asWZxJD4wP7PEPl3zGpdrFPlToxlq5jcCndFDkp9mxkZUiR9qj33o7ezsyYBkpQLJKkl1vFCPw1un5sbF3EQO7GzekT3xn7URQ3FynXExQwYDlS9jARhG/WFfrm+Z05r/1a328W0tXzmOv+dri9yjH3qrDmToX1k+VsO8CIScubBhhLp1p/Ac7xn/5kQIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://chat.google.com/*"
+      ],
+      "js": [
+        "meet.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "Jottie Meet notices \u2014 configure in Jottie Settings \u2192 Integrations \u2192 Google"
+  }
+}

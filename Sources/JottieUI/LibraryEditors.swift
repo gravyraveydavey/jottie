@@ -192,12 +192,13 @@ import JottieKnowledge
     }
     private var integrations: some View {
         VStack(alignment: .leading, spacing: 24) {
-            subsections(["Calendars", "BambooHR", "Codex", "Microsoft", "MCP"], selection: $model.integrationSettingsSection)
+            subsections(["Calendars", "Google", "BambooHR", "Codex", "Microsoft", "MCP"], selection: $model.integrationSettingsSection)
             switch model.integrationSettingsSection {
             case "BambooHR":
                 bamboo
                 if model.advancedSettings { DirectoryAliasSettings(model: model) }
             case "Codex": codex
+            case "Google": google
             case "Microsoft": microsoft
             case "MCP": mcp
             default:
@@ -221,7 +222,7 @@ import JottieKnowledge
             }
             let selected = model.calendars.filter { model.settings.selectedCalendarIDs.contains($0.id) }
             description(selected.isEmpty ? "No available calendars selected. Choose the calendar containing your actual meeting invitations, then Save settings." : "Reading: " + selected.map(\.title).joined(separator: "; "))
-            description("A local ‘Default — Calendar’ may be empty even when Outlook has meetings. Select the relevant Exchange calendar. Selection changes apply after saving (enable Read the calendar below and relaunch if it was disabled); use a meeting's Speakers tab to attach an earlier event and refresh directory matches.")
+            description("Add your Google account in macOS System Settings → Internet Accounts and enable Calendars, then select its calendars here. Exchange calendars remain supported. A local ‘Default — Calendar’ may be empty even when Google Calendar or Outlook has meetings. Selection changes apply after saving (enable Read the calendar below and relaunch if it was disabled); use a meeting's Speakers tab to attach an earlier event and refresh directory matches.")
         }.task {
             if model.calendars.isEmpty && EKEventStore.authorizationStatus(for: .event) == .fullAccess {
                 do { model.calendars = try await EventKitCalendars().choices() }
@@ -271,8 +272,46 @@ import JottieKnowledge
             } message: { Text("Voice learning will switch off. Manual speaker corrections remain. New recordings are required to learn these voices again.") }
         }
     }
+    private var google: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            JottieSection(title: "Google Calendar", icon: "calendar") {
+                description("Add your Google Workspace account in macOS System Settings → Internet Accounts and enable Calendars. Jottie reads the synced invitations through macOS, including titles, times, invitees and Meet links. No separate Google credentials are stored in Jottie.")
+                Button("Choose Google calendars…") { model.integrationSettingsSection = "Calendars" }
+                description("Load calendars, select the Google calendars containing your meetings, save, and enable Read the calendar. The same selection supplies meeting context, speaker candidates and optional automatic recording. Microsoft calendars can remain selected alongside Google calendars.")
+            }
+            JottieSection(title: "Google Meet recording notice", icon: "bubble.left") {
+                Toggle("Automatically announce recording in Google Meet chat", isOn: $model.settings.googleMeetAnnouncement.enabled).toggleStyle(.switch)
+                description("Requires Jottie's browser companion in Brave, Chrome or Edge on this Mac. It posts once per scheduled occurrence into the matching joined Meet call, using the Google account signed into that tab. Recording must have started and one invitation from your selected calendars must match. Pausing or stopping recording prevents a new send.")
+                HStack {
+                    Text("Announcement message").font(JottieStyle.font(13, .medium))
+                    Spacer()
+                    Button("Reset default") { model.settings.googleMeetAnnouncement.message = GoogleMeetAnnouncementSettings.defaultMessage }
+                        .buttonStyle(JottieButtonStyle(compact: true))
+                }
+                TextEditor(text: $model.settings.googleMeetAnnouncement.message).font(JottieStyle.font(13)).scrollContentBackground(.hidden)
+                    .padding(8).frame(height: 100).background(JottieStyle.background, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).stroke(JottieStyle.border, lineWidth: 1) }
+                    .accessibilityLabel("Google Meet announcement message")
+                Text("\(model.settings.googleMeetAnnouncement.message.count) / \(GoogleMeetAnnouncementSettings.messageLimit) characters · sent as plain text")
+                    .font(JottieStyle.font(11)).foregroundStyle(model.settings.googleMeetAnnouncement.isValid ? JottieStyle.muted : .red)
+                if !model.settings.googleMeetAnnouncement.isValid {
+                    Text("Enter a message of 1–\(GoogleMeetAnnouncementSettings.messageLimit) characters when notices are enabled.")
+                        .font(JottieStyle.font(12)).foregroundStyle(.red)
+                }
+                Button("Prepare browser companion…") { model.prepareGoogleMeetCompanion() }
+                description("Choose Prepare browser companion, then follow SETUP.txt in the folder that opens. The companion accesses Meet and its embedded Google Chat composer; it receives no audio, transcripts or Google tokens. Notices are off until you enable and save this setting.")
+                description("The companion supports recognizable English Meet and embedded Chat controls. If chat is disabled, the page changes, another message is being drafted or delivery is uncertain, use Copy Meet notice in the recording bar and check the chat before sending. Safari and ad-hoc calls use manual copying. No transcript or summary publishing is enabled.")
+            }
+        }
+    }
     private var microsoft: some View {
-        JottieSection(title: "SharePoint and OneDrive", icon: "cloud") {
+        VStack(alignment: .leading, spacing: 24) {
+            microsoftAccount
+            teamsNoticeSettings
+        }
+    }
+    private var microsoftAccount: some View {
+        JottieSection(title: "Microsoft account", icon: "cloud") {
             description("Register Jottie as a public macOS client in your Microsoft tenant. Tokens stay in the Microsoft Keychain cache. Publishing requires explicit folder and destination configuration.")
             field("Application (client) ID") { TextField("Client UUID", text: $model.settings.microsoftClientID) }
             field("Tenant ID") { TextField("Tenant UUID", text: $model.settings.microsoftTenantID) }
@@ -280,6 +319,43 @@ import JottieKnowledge
             Button("Save and sign into Microsoft…") { Task { if await model.saveSettings() { await model.signIn() } } }
             description(model.accountID.isEmpty ? "Sign in, then edit a folder to choose its publication destination." : "Connected. Folder destinations can now be selected.")
             description("Publishing is one-way. Remote revisions remain after local moves or deletion. Audio is never published.")
+        }
+    }
+    private var teamsNoticeSettings: some View {
+        JottieSection(title: "Teams recording notice", icon: "bubble.left") {
+            Toggle("Automatically announce recording in Teams chat", isOn: $model.settings.teamsAnnouncement.enabled).toggleStyle(.switch)
+            description("Send your message once per scheduled meeting when recording has started and the Teams Mac app is using the microphone (macOS 14.4 or later). Jottie needs one matching invitation from your selected calendars. Browser meetings can use Copy notice instead.")
+            Button("Choose meeting calendars…") { model.integrationSettingsSection = "Calendars" }
+            HStack {
+                Text("Announcement message").font(JottieStyle.font(13, .medium))
+                Spacer()
+                Button("Reset default") { model.settings.teamsAnnouncement.message = TeamsAnnouncementSettings.defaultMessage }
+                    .buttonStyle(JottieButtonStyle(compact: true))
+            }
+            TextEditor(text: $model.settings.teamsAnnouncement.message).font(JottieStyle.font(13)).scrollContentBackground(.hidden)
+                .padding(8).frame(height: 100).background(JottieStyle.background, in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).stroke(JottieStyle.border, lineWidth: 1) }
+                .accessibilityLabel("Teams announcement message")
+            Text("\(model.settings.teamsAnnouncement.message.count) / \(TeamsAnnouncementSettings.messageLimit) characters · sent as plain text")
+                .font(JottieStyle.font(11)).foregroundStyle(model.settings.teamsAnnouncement.isValid ? JottieStyle.muted : .red)
+            if !model.settings.teamsAnnouncement.isValid {
+                Text("Enter a message of 1–\(TeamsAnnouncementSettings.messageLimit) characters when notices are enabled.")
+                    .font(JottieStyle.font(12)).foregroundStyle(.red)
+            }
+            Button(model.connectingTeams ? "Connecting…" : "Save and connect Teams notices…") {
+                Task { if await model.saveSettings(processPending: false) { await model.connectTeamsNotices() } }
+            }.disabled(model.connectingTeams || !model.settings.teamsAnnouncement.isValid)
+            description(model.settings.teamsAnnouncement.accountID.isEmpty
+                        ? "Connect a work or school Microsoft account and approve meeting-read and chat-send permissions. Your organisation may require administrator approval."
+                        : "Connected for Teams notices. Messages appear under the connected account’s name, with the text above.")
+            if !model.settings.teamsAnnouncement.accountID.isEmpty {
+                Button("Disconnect Teams notices") {
+                    model.settings.teamsAnnouncement.enabled = false
+                    model.settings.teamsAnnouncement.accountID = ""
+                    Task { _ = await model.saveSettings(processPending: false) }
+                }.disabled(model.connectingTeams)
+            }
+            description("Save changes to use this message for future notices. Unknown delivery results are never automatically retried; check the chat before sending manually. Teams notices do not enable transcript or summary publishing.")
         }
     }
     private var mcp: some View {

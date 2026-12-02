@@ -12,9 +12,10 @@ Settings has four main pages. Each page keeps related controls together; Recordi
 | Summaries → Automation | Opt-in Codex analysis, model/effort, summary updates and folder context updates |
 | Summaries → Prompts (Advanced) | Meeting/folder prompts, preview and reset |
 | Integrations → Calendars | Access, calendar selection, reading invitation context, starting recordings from calendar events |
+| Integrations → Google | Google Calendar setup through macOS; separate opt-in Meet notice, custom message and Brave/Chrome/Edge companion setup |
 | Integrations → BambooHR | Company/key, directory sync/enrichment/disconnect; directory aliases in Advanced |
 | Integrations → Codex | Installation/sign-in status, check/test connection, executable override in Advanced |
-| Integrations → Microsoft | Tenant/client registration and sign-in; destinations remain per folder |
+| Integrations → Microsoft | Tenant/client registration and sign-in; optional Teams recording notice with editable message, reset and separate chat connection; destinations remain per folder |
 | Integrations → MCP | Read-only local assistant connection and copied configuration |
 
 The shared **Advanced** switch is off by default and remembered on this Mac. It also gates speaker-tab voice debugging. It reveals numeric voice tuning, speech filters, automatic-recording delays/limits/app lists, capture folder/configuration tools, the after-session hook, custom prompts/model IDs and folder refresh cadence. Switching it off changes visibility only: it does not reset saved or unsaved values. Normal speaker rows retain useful attribution source badges and reviewable voice suggestions without raw scores/window diagnostics.

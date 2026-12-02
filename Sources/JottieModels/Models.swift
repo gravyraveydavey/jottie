@@ -323,13 +323,15 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
     public var voiceTuning = VoiceTuning()
     public var microsoftClientID = ""
     public var microsoftTenantID = ""
+    public var teamsAnnouncement = TeamsAnnouncementSettings()
+    public var googleMeetAnnouncement = GoogleMeetAnnouncementSettings()
     public init() {}
     public static let efforts = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
     public var analysisRevision: String { Codec.hash(summaryPrompt + "\n" + codexModel + "\n" + codexEffort + "\ntag-policy-v1\nspeaker-reconciliation-v3-voice") }
     public var contextRevision: String { Codec.hash(folderContextPrompt + "\n" + codexModel + "\n" + codexEffort + "\nsummary-only-v2") }
     enum CodingKeys: String, CodingKey {
         case schemaVersion, summaryPrompt, folderContextPrompt, refreshMinutes, analysisEnabled, codexPath,
-             codexModel, codexEffort, selectedCalendarIDs, microsoftClientID, microsoftTenantID, bambooCompany, bambooEnabled, voiceLearningEnabled, voiceAutoAssign, voiceLearningGeneration, voiceTuning
+             codexModel, codexEffort, selectedCalendarIDs, microsoftClientID, microsoftTenantID, teamsAnnouncement, googleMeetAnnouncement, bambooCompany, bambooEnabled, voiceLearningEnabled, voiceAutoAssign, voiceLearningGeneration, voiceTuning
     }
     public init(from decoder: Decoder) throws {
         self.init()
@@ -353,6 +355,8 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
         guard voiceTuning.isValid else { throw JottieError.invalid("Unsupported voice tuning values.") }
         microsoftClientID = try values.decodeIfPresent(String.self, forKey: .microsoftClientID) ?? ""
         microsoftTenantID = try values.decodeIfPresent(String.self, forKey: .microsoftTenantID) ?? ""
+        teamsAnnouncement = try values.decodeIfPresent(TeamsAnnouncementSettings.self, forKey: .teamsAnnouncement) ?? TeamsAnnouncementSettings()
+        googleMeetAnnouncement = try values.decodeIfPresent(GoogleMeetAnnouncementSettings.self, forKey: .googleMeetAnnouncement) ?? GoogleMeetAnnouncementSettings()
     }
 }
 

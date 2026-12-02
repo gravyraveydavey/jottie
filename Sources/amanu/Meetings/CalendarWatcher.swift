@@ -27,6 +27,14 @@ final class CalendarWatcher {
         /// difference between a meeting and "dentist, 15:00".
         let looksLikeCall: Bool
         var context: CalendarEventContext? = nil
+        var teamsJoinURL: String? = nil
+        var googleMeetJoinURL: String? = nil
+        var googleMeetTarget: GoogleMeetTarget? {
+            googleMeetJoinURL.map { GoogleMeetTarget(joinURL: $0, start: start, end: end, calendarID: context?.calendarID ?? "") }
+        }
+        var teamsTarget: TeamsMeetingTarget? {
+            teamsJoinURL.map { TeamsMeetingTarget(joinURL: $0, start: start, end: end, calendarID: context?.calendarID ?? "") }
+        }
     }
 
     private let store = EKEventStore()
@@ -67,7 +75,10 @@ final class CalendarWatcher {
     /// name the session folder even when the recording began some other way.
     /// Prefers something with other people in it over a solo block.
     func bestMatch(for date: Date) -> Meeting? {
-        let candidates = meetings(around: date, slack: 8 * 60).filter {
+        Self.bestMatch(in: meetings(around: date, slack: 8 * 60), for: date)
+    }
+    static func bestMatch(in meetings: [Meeting], for date: Date) -> Meeting? {
+        let candidates = meetings.filter {
             $0.start <= date.addingTimeInterval(120) && $0.end >= date.addingTimeInterval(-120)
         }
         let calls = candidates.filter { $0.looksLikeCall }
@@ -129,6 +140,8 @@ final class CalendarWatcher {
                 || Self.conferenceMarkers.contains { haystack.contains($0) }
         )
         meeting.context = MeetingCalendarEvents.context(event)
+        meeting.teamsJoinURL = TeamsMeetingTarget.uniqueJoinURL(in: [event.url?.absoluteString ?? "", event.location ?? "", event.notes ?? ""])
+        meeting.googleMeetJoinURL = GoogleMeetTarget.uniqueJoinURL(in: [event.url?.absoluteString ?? "", event.location ?? "", event.notes ?? ""])
         return meeting
     }
 

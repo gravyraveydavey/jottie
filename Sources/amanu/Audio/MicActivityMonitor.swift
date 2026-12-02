@@ -97,6 +97,14 @@ enum MicActivityMonitor {
         /// Everything holding the mic, including what we filtered out. Useful
         /// when explaining "why isn't it recording" without a debugger.
         var allHolders: [String]
+        /// Browser activity cannot identify a tab, and simultaneous call apps
+        /// make the calendar-to-active-call association ambiguous.
+        var isNativeTeamsOnly: Bool {
+            active && !families.isEmpty && families.allSatisfy {
+                $0 == "com.microsoft.teams" || $0.hasPrefix("com.microsoft.teams.")
+                    || $0 == "com.microsoft.teams2" || $0.hasPrefix("com.microsoft.teams2.")
+            }
+        }
     }
 
     /// - Parameters:

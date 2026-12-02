@@ -36,6 +36,8 @@ public struct CapturePresentation: Equatable {
     public var configProblem: String?
     public var mediaImport: String?
     public var importResult: String?
+    public var teamsNotice: TeamsAnnouncementPresentation?
+    public var googleMeetNotice: GoogleMeetNoticePresentation?
     public var transcriptionItems: [CaptureQueueItem] = []
     public init() {}
     public var isRecording: Bool { state != .idle }
@@ -201,6 +203,10 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public var onCaptureSettings: (() -> Void)?
     public var onRecord: (() -> Void)?
     public var onPause: (() -> Void)?
+    public var onDismissTeamsNotice: (() -> Void)?
+    public var onCopyTeamsNotice: (() -> Void)?
+    public var onCopyGoogleMeetNotice: (() -> Void)?
+    public var onDismissGoogleMeetNotice: (() -> Void)?
     public var onAutoRecord: (() -> Void)?
     public var onLive: ((Bool) -> Void)?
     public var onImportMedia: (([URL]) -> Void)?
@@ -603,6 +609,49 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public func configurePublisher() {
         try? account.configure(clientID: settings.microsoftClientID, tenantID: settings.microsoftTenantID)
     }
+    @Published public var connectingTeams = false
+    public func connectTeamsNotices() async {
+        guard !connectingTeams else { return }
+        connectingTeams = true
+        defer { connectingTeams = false }
+        let clientID = settings.microsoftClientID, tenantID = settings.microsoftTenantID
+        do {
+            try account.configure(clientID: clientID, tenantID: tenantID)
+            guard let controller = NSApp.keyWindow?.contentViewController else { throw JottieError.unavailable("Open Jottie's library window first.") }
+            let id = try await account.signIn(presenting: controller, forTeams: true)
+            var saved = try await store.settings()
+            guard saved.microsoftClientID == clientID, saved.microsoftTenantID == tenantID,
+                  settings.microsoftClientID == clientID, settings.microsoftTenantID == tenantID else {
+                throw JottieError.conflict("Microsoft settings changed during sign-in. Save and reconnect Teams notices.")
+            }
+            saved.teamsAnnouncement.accountID = id
+            try await store.saveSettings(saved)
+            settings.teamsAnnouncement.accountID = id; savedSettings = saved
+            message = "Teams notices connected. Announcements use this Microsoft account and your saved message."
+        } catch { message = error.localizedDescription }
+    }
+    public func copyTeamsNotice() {
+        guard let notice = capture.teamsNotice else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(notice.message, forType: .string)
+        onCopyTeamsNotice?()
+        message = "Recording notice copied. Paste it into the meeting chat."
+    }
+    public func prepareGoogleMeetCompanion() {
+        do {
+            let folder = try GoogleMeetCompanionSetup.prepare()
+            NSWorkspace.shared.open(folder)
+            message = "Browser companion prepared. Open SETUP.txt in its folder, then load the companion in Brave, Chrome or Edge."
+        } catch { message = error.localizedDescription }
+    }
+    public func copyGoogleMeetNotice() {
+        guard let notice = capture.googleMeetNotice, notice.canCopy else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(notice.message, forType: .string)
+        onCopyGoogleMeetNotice?()
+    }
+    public func dismissGoogleMeetNotice() { capture.googleMeetNotice = nil; onDismissGoogleMeetNotice?() }
+    public func dismissTeamsNotice() { capture.teamsNotice = nil; onDismissTeamsNotice?() }
     public func connect(_ folder: Folder, url: String) async {
         do {
             guard !accountID.isEmpty else { throw JottieError.invalid("Sign into Microsoft first in Library Settings.") }

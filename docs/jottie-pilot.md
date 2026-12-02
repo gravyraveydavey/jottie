@@ -1,5 +1,19 @@
 # Jottie macOS pilot
 
+## Google Workspace compatibility
+
+Google Calendar uses the existing selected-calendar EventKit integration after the Google account is synced through macOS Internet Accounts. A separate opt-in Google Meet notice and bundled Brave/Chrome/Edge companion can post the saved plain-text notice into a matching joined call after recording starts. Microsoft calendars, Teams notices and file publishing remain independent. The companion uses short-lived recording authorization and durable per-occurrence reservations; unsupported chat controls and uncertain delivery use manual copying. See [Google setup, scope and validation](jottie-google.md). Live Google consent, installed browser-host discovery and actual Meet chat delivery remain separate checks.
+
+## Teams recording announcements — 18 November 2026
+
+Settings → Integrations → Microsoft now offers an opt-in Teams recording notice with a custom plain-text message, a 2,000-character limit and Reset default. Teams chat access has a separate explicit connection using delegated meeting-read and chat-send scopes; it does not broaden file-publication permissions. Messages appear under the connected user's Microsoft identity.
+
+Only a successfully started recording, an unambiguous current invitation from selected calendars and native Teams microphone activity can initiate automatic posting. Browser calls use Copy notice. Recording pause/stop, changes to message/account/registration/calendar consent and ambiguous invitations are checked before the write. Copying switches that recording to manual sending. Durable reservations in work.sqlite prevent repeated notices across recordings, restarts and index rebuilds, while recurring occurrences get separate notices. Unknown send results retain their reservations and require checking the chat before sending manually.
+
+Validation: the Jottie library suite passed with 211 reported tests; all 45 focused auto-recording, recording-session and Teams capture tests passed. Synthetic Graph tests cover custom Unicode/multiline content, opt-out, membership/lookup failures, concurrent writers, recurring meetings, cancellation and uncertain delivery. The native message-editor/settings layout was rendered and visually inspected. Capture-wide attempts exited without a completion summary during inherited AppKit suites, so those attempts are not counted as a full capture-suite pass.
+
+The optimized arm64 local pilot was packaged and replaced in place as 0.6.5 build 466 using the existing ad-hoc signing configuration. Signature, embedded-framework CLI launch and macOS 14.2 compatibility checks passed. Automatic Teams activity detection requires macOS 14.4 or later. Jottie is left closed; the feature remains off until configured. Live Microsoft consent, Keychain recovery and actual Teams chat delivery were not exercised. See [Microsoft setup and limitations](jottie-microsoft.md#teams-recording-announcements).
+
 The capture pipeline remains in the inherited executable target. New work is isolated into models, library persistence, knowledge processing, SwiftUI and MCP targets. JSON contracts are version 1; Windows should implement these contracts rather than sharing macOS view code.
 
 ## Voice fingerprinting pilot

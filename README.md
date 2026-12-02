@@ -48,6 +48,8 @@ Tools: `search_meetings`, `get_meeting`, `get_transcript`, `list_folders`, `get_
 
 ## SharePoint / OneDrive
 
+Google Workspace uses synced macOS calendars and a separate opt-in Meet recording notice with a Brave/Chrome/Edge companion. See [Google setup and limitations](docs/jottie-google.md). Microsoft integrations remain available alongside Google.
+
 See [Microsoft pilot onboarding](docs/jottie-microsoft.md). Register an approved public macOS application, enter tenant/client IDs in Settings, sign in, and explicitly connect selected folder subtrees to existing destination folder links. Unfiled meetings in Import remain local. Microsoft permission or consent failures hold publication; Jottie never broadens scopes automatically.
 
 Publishing produces text, Markdown and JSON, never audio or capture logs. Stable-ID meeting folders retain immutable revisions with a current manifest. Folder knowledge has immutable history plus a version-checked **Current Context.txt**. Remote edits are held for review rather than overwritten. Local moves and deletion do not delete previously published records.

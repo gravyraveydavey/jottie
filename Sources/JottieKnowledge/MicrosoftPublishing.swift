@@ -8,7 +8,9 @@ public protocol MicrosoftTokenProvider: Sendable {
     func token(accountID: String, tenantID: String) async throws -> String
 }
 
-@MainActor public final class MicrosoftAccount: MicrosoftTokenProvider {
+@MainActor public final class MicrosoftAccount: MicrosoftTokenProvider, TeamsTokenProvider {
+    public static let publishingScopes = ["User.Read", "Files.ReadWrite"]
+    public static let teamsScopes = ["User.Read", "OnlineMeetings.Read", "ChatMessage.Send"]
     private var application: MSALPublicClientApplication?
     private var tenant = ""
     public init() {}
@@ -23,10 +25,10 @@ public protocol MicrosoftTokenProvider: Sendable {
         application = try MSALPublicClientApplication(configuration: config)
         tenant = tenantID
     }
-    public func signIn(presenting controller: NSViewController) async throws -> String {
+    public func signIn(presenting controller: NSViewController, forTeams: Bool = false) async throws -> String {
         guard let application else { throw JottieError.invalid("Configure Microsoft sign-in first.") }
         let web = MSALWebviewParameters(authPresentationViewController: controller)
-        let parameters = MSALInteractiveTokenParameters(scopes: ["User.Read", "Files.ReadWrite"], webviewParameters: web)
+        let parameters = MSALInteractiveTokenParameters(scopes: forTeams ? Self.teamsScopes : Self.publishingScopes, webviewParameters: web)
         return try await withCheckedThrowingContinuation { continuation in
             application.acquireToken(with: parameters) { result, _ in
                 if let id = result?.account.identifier { continuation.resume(returning: id) }
@@ -35,11 +37,17 @@ public protocol MicrosoftTokenProvider: Sendable {
         }
     }
     public func token(accountID: String, tenantID: String) async throws -> String {
+        try await token(accountID: accountID, tenantID: tenantID, scopes: Self.publishingScopes)
+    }
+    public func teamsToken(accountID: String, tenantID: String) async throws -> String {
+        try await token(accountID: accountID, tenantID: tenantID, scopes: Self.teamsScopes)
+    }
+    private func token(accountID: String, tenantID: String, scopes: [String]) async throws -> String {
         guard tenant == tenantID, let application,
               let account = try application.allAccounts().first(where: { $0.identifier == accountID }) else {
             throw JottieError.unavailable("Reconnect the Microsoft account for this destination.")
         }
-        let parameters = MSALSilentTokenParameters(scopes: ["User.Read", "Files.ReadWrite"], account: account)
+        let parameters = MSALSilentTokenParameters(scopes: scopes, account: account)
         return try await withCheckedThrowingContinuation { continuation in
             application.acquireTokenSilent(with: parameters) { result, _ in
                 if let token = result?.accessToken { continuation.resume(returning: token) }

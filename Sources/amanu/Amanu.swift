@@ -10,7 +10,7 @@ struct Jottie: ParsableCommand {
         subcommands: [
             Run.self, Setup.self, Doctor.self, Install.self, Sessions.self, FormatTranscripts.self,
             ProcessSession.self,
-            Record.self, AnalyticsCommand.self, MCPCommand.self, LibraryCommand.self, CodexCommand.self,
+            Record.self, AnalyticsCommand.self, MCPCommand.self, LibraryCommand.self, CodexCommand.self, GoogleMeetHost.self,
         ],
         defaultSubcommand: Run.self
     )
@@ -814,6 +814,10 @@ final class AppController {
         }
 
         present(.recording, elapsed: "0:00")
+        // Calendar-triggered capture may pick the first of overlapping events.
+        // Announcements require the stricter, unambiguous invitation match.
+        let noticeMeeting = calendar?.bestMatch(for: newSession.startedAt)
+        JottieBridge.shared.recordingStarted(target: noticeMeeting?.teamsTarget, googleMeetTarget: noticeMeeting?.googleMeetTarget)
         return true
     }
 

@@ -101,6 +101,12 @@ public actor LibraryStore: MeetingRepository {
         return try read(LibrarySettings.self, path)
     }
     public func saveSettings(_ settings: LibrarySettings) throws {
+        guard settings.googleMeetAnnouncement.isValid else {
+            throw JottieError.invalid("Use a nonempty Google Meet notice of at most \(GoogleMeetAnnouncementSettings.messageLimit) characters when announcements are enabled.")
+        }
+        guard settings.teamsAnnouncement.isValid else {
+            throw JottieError.invalid("Use a nonempty Teams notice of at most \(TeamsAnnouncementSettings.messageLimit) characters when announcements are enabled.")
+        }
         guard settings.voiceTuning.isValid else { throw JottieError.invalid("Voice tuning values are outside the supported ranges.") }
         guard (1...10080).contains(settings.refreshMinutes), settings.summaryPrompt.utf8.count <= 100_000,
               !settings.summaryPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -112,6 +118,10 @@ public actor LibraryStore: MeetingRepository {
         try locked {
             var settings = settings
             let previous = try self.settings()
+            if settings.microsoftClientID != previous.microsoftClientID || settings.microsoftTenantID != previous.microsoftTenantID {
+                settings.teamsAnnouncement.accountID = ""
+            }
+
             if settings.voiceLearningEnabled {
                 guard settings.bambooEnabled, !settings.bambooCompany.isEmpty else { throw JottieError.invalid("Connect BambooHR before enabling voice learning.") }
                 settings.voiceLearningGeneration = previous.voiceLearningGeneration.isEmpty ? UUID().uuidString : previous.voiceLearningGeneration

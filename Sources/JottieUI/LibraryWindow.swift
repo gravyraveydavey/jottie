@@ -57,7 +57,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 VStack(spacing: 0) {
                     header
                     if let message = model.message { announcement(message) }
-                    if model.capture.isRecording || model.capture.configProblem != nil || model.capture.transcription != nil || model.capture.mediaImport != nil { captureBar }
+                    if model.capture.isRecording || model.capture.configProblem != nil || model.capture.transcription != nil || model.capture.mediaImport != nil || model.capture.teamsNotice != nil || model.capture.googleMeetNotice != nil { captureBar }
                     if model.location == "settings" { LibrarySettingsView(model: model) }
                     else if model.location == "queue" { QueuePane(model: model) }
                     else if model.location == "trash" { TrashPane(model: model) }
@@ -225,6 +225,28 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             if let problem = model.capture.configProblem { Text(problem).foregroundStyle(.red) }
             if let text = model.capture.transcription { Text(text).foregroundStyle(JottieStyle.muted) }
             if let text = model.capture.mediaImport { Text(text).foregroundStyle(JottieStyle.muted) }
+            if let notice = model.capture.teamsNotice {
+                HStack(alignment: .top) {
+                    Text(notice.status.label).foregroundStyle(JottieStyle.muted).textSelection(.enabled)
+                    Spacer()
+                    if notice.status.canCopy {
+                        Button("Copy notice") { model.copyTeamsNotice() }.buttonStyle(JottieButtonStyle(kind: .outline, compact: true))
+                    }
+                    Button { model.dismissTeamsNotice() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(JottieButtonStyle(compact: true)).help("Dismiss Teams notice status")
+                }
+            }
+            if let notice = model.capture.googleMeetNotice {
+                HStack(alignment: .top) {
+                    Text(notice.label).foregroundStyle(JottieStyle.muted).textSelection(.enabled)
+                    Spacer()
+                    if notice.canCopy {
+                        Button("Copy Meet notice") { model.copyGoogleMeetNotice() }.buttonStyle(JottieButtonStyle(kind: .outline, compact: true))
+                    }
+                    Button { model.dismissGoogleMeetNotice() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(JottieButtonStyle(compact: true)).help("Dismiss Google Meet notice status")
+                }
+            }
             if model.capture.liveEnabled && (model.capture.isRecording || !model.capture.liveText.isEmpty) {
                 DisclosureGroup(model.capture.liveStatus, isExpanded: $liveExpanded) {
                     ScrollView { Text(model.capture.liveText.isEmpty ? "Waiting for speech…" : model.capture.liveText).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: 160)

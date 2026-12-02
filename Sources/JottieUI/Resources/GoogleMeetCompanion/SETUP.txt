@@ -1,0 +1,43 @@
+Jottie Google Meet companion — macOS pilot
+
+1. In Brave open brave://extensions (Chrome: chrome://extensions;
+   Edge: edge://extensions).
+2. Enable Developer mode and choose Load unpacked. Select this entire
+   GoogleMeetCompanion folder. Keep it here so browser updates can find it.
+3. In Jottie Settings → Integrations → Calendars, load and select the calendars
+   containing your Google meetings. Add Google in macOS Internet Accounts and
+   enable Calendars first if it is missing. Save and enable Read the calendar.
+4. In Integrations → Google, enable automatic notices, edit the message if
+   desired, and Save settings. Notices are disabled by default.
+5. Reload any already-open Meet tabs. Use the English Meet interface, join a
+   scheduled test meeting from a selected calendar, then start Jottie recording.
+   Confirm that the notice appears once in the actual meeting chat.
+
+The notice uses the Google account signed into the Meet tab. No separate Google
+sign-in, API project, bot participant, account tokens or Chat API setup is needed.
+The companion does not start recording. Embedded Google Chat is supported only
+inside a visible, joined Meet call; standalone Chat pages cannot send a notice. It receives only the saved notice and
+the matching call URL; it does not receive audio, transcripts, invitees or summaries.
+
+Only an unambiguous scheduled invitation and a fresh, unpaused Jottie recording
+can authorize a send. Unsupported or disabled chat, non-English controls, an
+unrecognized or redirected embedded chat frames and ad-hoc meetings use manual
+copying. Existing drafts are preserved. Paused, stopped or crashed recordings
+cannot initiate new sends. After a reserved send has an unknown outcome, Jottie
+does not automatically resend, including after app/browser restarts.
+
+If the recording bar says waiting, chat cannot be recognized, or delivery is
+uncertain, inspect the meeting chat and use Copy Meet notice when appropriate.
+Copying stops automatic posting for that recording; it does not send a message.
+The reservation is per Meet link and scheduled occurrence across browser
+profiles on this Mac, so switching accounts cannot duplicate the notice.
+
+If you move Jottie.app, run Prepare browser companion again. After an update,
+run Prepare again and press Reload on this extension in the browser's Extensions
+page. Organisation policy may prevent unpacked extensions or native messaging;
+ask your workspace administrator if installation is blocked.
+
+To disconnect: disable and save Google Meet notices in Jottie, then remove this
+extension in your browser. Microsoft calendar, Teams and publishing integrations
+are independent and remain available. This pilot does not implement Windows or
+Safari browser integration, Google Drive publishing or Google's cloud recording.
