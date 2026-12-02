@@ -1,12 +1,13 @@
 Jottie Google Meet companion — macOS pilot
 
-1. In Brave open brave://extensions (Chrome: chrome://extensions;
-   Edge: edge://extensions).
-2. Enable Developer mode and choose Load unpacked. Select this entire
-   GoogleMeetCompanion folder. Keep it here so browser updates can find it.
-3. In Jottie Settings → Integrations → Calendars, load and select the calendars
-   containing your Google meetings. Add Google in macOS Internet Accounts and
-   enable Calendars first if it is missing. Save and enable Read the calendar.
+1. In Jottie Settings → Integrations → Google, select your browser under Set up
+   browser companion. Jottie opens the Extensions page and copies the folder path.
+2. In the browser profile you use for Meet, enable Developer mode and select
+   Load unpacked. Press Shift–Command–G, paste the path, then open the folder.
+3. In Jottie Settings → Integrations → Calendars, select the account calendars
+   containing your Google meetings. If the invitations are missing in Apple
+   Calendar, enable Calendars for your Google account in macOS Internet Accounts.
+   Save and enable Read the calendar.
 4. In Integrations → Google, enable automatic notices, edit the message if
    desired, and Save settings. Notices are disabled by default.
 5. Reload any already-open Meet tabs. Use the English Meet interface, join a
@@ -32,8 +33,8 @@ Copying stops automatic posting for that recording; it does not send a message.
 The reservation is per Meet link and scheduled occurrence across browser
 profiles on this Mac, so switching accounts cannot duplicate the notice.
 
-If you move Jottie.app, run Prepare browser companion again. After an update,
-run Prepare again and press Reload on this extension in the browser's Extensions
+If you move Jottie.app, run Set up browser companion again. After an update,
+run setup again and press Reload on this extension in the browser's Extensions
 page. Organisation policy may prevent unpacked extensions or native messaging;
 ask your workspace administrator if installation is blocked.
 

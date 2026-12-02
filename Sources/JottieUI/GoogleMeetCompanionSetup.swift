@@ -3,10 +3,33 @@ import JottieModels
 import JottieLibrary
 
 enum GoogleMeetCompanionSetup {
+    enum Browser: String, CaseIterable, Identifiable {
+        case brave = "Brave"
+        case chrome = "Chrome"
+        case edge = "Edge"
+
+        var id: Self { self }
+        var bundleIdentifier: String {
+            switch self {
+            case .brave: "com.brave.Browser"
+            case .chrome: "com.google.Chrome"
+            case .edge: "com.microsoft.edgemac"
+            }
+        }
+        var extensionsURL: URL { URL(string: "\(rawValue.lowercased())://extensions/")! }
+        var supportDirectory: String {
+            switch self {
+            case .brave: "BraveSoftware/Brave-Browser"
+            case .chrome: "Google/Chrome"
+            case .edge: "Microsoft Edge"
+            }
+        }
+    }
+
     /// Invoked by the user's setup button. Does not load an extension, enable
     /// announcements, access Google, or launch a meeting.
-    static func prepare(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                        executable: URL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath(),
+    static func prepare(for browser: Browser, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                        executable: URL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath(),
                         resources: URL? = Bundle.module.url(forResource: "GoogleMeetCompanion", withExtension: nil)) throws -> URL {
         guard let resources else { throw JottieError.unavailable("The browser companion is missing from this build.") }
         let root = home.appendingPathComponent("Library/Application Support/Jottie")
@@ -28,11 +51,9 @@ enum GoogleMeetCompanionSetup {
         let host: [String: Any] = ["name": "com.jottie.google_meet", "description": "Jottie local recording notices",
                                    "path": launcher.path, "type": "stdio", "allowed_origins": ["chrome-extension://\(extensionID)/"]]
         let hostData = try JSONSerialization.data(withJSONObject: host, options: [.prettyPrinted, .sortedKeys])
-        for browser in ["BraveSoftware/Brave-Browser", "Google/Chrome", "Microsoft Edge"] {
-            let directory = home.appendingPathComponent("Library/Application Support/\(browser)/NativeMessagingHosts")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try hostData.write(to: directory.appendingPathComponent("com.jottie.google_meet.json"), options: .atomic)
-        }
+        let directory = home.appendingPathComponent("Library/Application Support/\(browser.supportDirectory)/NativeMessagingHosts")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try hostData.write(to: directory.appendingPathComponent("com.jottie.google_meet.json"), options: .atomic)
         return destination
     }
 }

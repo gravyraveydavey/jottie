@@ -11,9 +11,14 @@ Windows and Safari browser-companion support are separate work.
 1. Add the Google Workspace account in **macOS System Settings → Internet
    Accounts**, and enable **Calendars**. Check that invitations appear in Apple's
    Calendar app. A workspace administrator may restrict account access.
-2. In **Jottie Settings → Integrations → Calendars**, load calendars, grant macOS
-   calendar access and select the Google calendars containing your invitations.
-   Microsoft calendars may remain selected as well.
+2. In **Jottie Settings → Integrations → Calendars**, grant access and select the
+   calendars containing your invitations. The list is shared across accounts and
+   groups calendars by their macOS account names and types. Microsoft Exchange has
+   its own label. A Google Workspace account may show its email address under
+   **CalDAV / iCloud**, a type macOS also uses for other accounts. To confirm a
+   calendar, find a known Google invitation in Apple Calendar and check its account.
+   You can keep Microsoft calendars selected. If both copies of the same invite
+   appear, select the calendar that should drive recording for those meetings.
 3. Save settings and enable **Read the calendar**. Relaunch if calendar reading
    was disabled. Enable calendar-triggered automatic recording if desired.
 
@@ -38,14 +43,13 @@ the chat controls in the actual joined Meet tab, through a Chromium extension
 and a local [native messaging host](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
 No separate bot joins the call and no Google token is copied into Jottie.
 
-1. In **Settings → Integrations → Google**, choose **Prepare browser companion…**.
-   Jottie opens its companion folder and registers its local connector for Brave,
-   Chrome and Edge under the current home. Open **SETUP.txt** in that folder.
-2. In Brave, open `brave://extensions`; enable **Developer mode**, choose **Load
-   unpacked** and select the companion folder. Chrome uses `chrome://extensions`,
-   and Edge uses `edge://extensions`. Organisation policy may block unpacked
-   extensions/native messaging. No browser profile, account or policy is changed
-   by Jottie itself. Loading the extension remains a browser action.
+1. In **Settings → Integrations → Google**, choose **Set up browser companion…**
+   and select the browser you use for Meet. Jottie registers its local connector
+   for that browser, opens its Extensions page and copies the folder path.
+2. In your Meet browser profile, enable **Developer mode** and choose **Load
+   unpacked**. Press **Shift–Command–G**, paste the copied path and open the folder.
+   **Copy companion folder path** in Jottie can copy it again. Organisation policy
+   may block unpacked extensions or native messaging.
 3. Enable **Automatically announce recording in Google Meet chat**, edit the
    plain-text message if desired and save. The default is the same local
    transcription notice suggested for Teams. Messages may contain newlines and
@@ -105,7 +109,7 @@ and a cleared composer before reporting success; that is a browser observation,
 not a server-side delivery receipt. A late receipt after recording ends may be
 lost, leaving the safe uncertain state.
 
-Run **Prepare browser companion…** again if Jottie.app moves or the companion
+Run **Set up browser companion…** again if Jottie.app moves or the companion
 changes; then Reload the extension in the browser. To disconnect, disable/save
 Google Meet notices and remove the extension. Existing notices and Microsoft
 connections remain. Local connector files can be removed from each browser's

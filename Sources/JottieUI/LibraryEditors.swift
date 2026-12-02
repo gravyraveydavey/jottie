@@ -234,18 +234,38 @@ import JottieKnowledge
     }
     private var calendars: some View {
         JottieSection(title: "Calendar context", icon: "calendar") {
-            description("Choose calendars for meeting titles and speaker context. Attendees are identity candidates, not confirmed speakers. Calendar access, selection and calendar-triggered recording are configured together here.")
-            Button("Load calendars / request access") {
-                Task { do { model.calendars = try await EventKitCalendars().choices() } catch { model.message = error.localizedDescription } }
+            description("Jottie lists all calendars synced to this Mac. Use the account headings to find your Google Workspace and Microsoft Exchange calendars. You can select calendars from both accounts.")
+            HStack(spacing: 10) {
+                Button(EKEventStore.authorizationStatus(for: .event) == .fullAccess || EventKitCalendars.grantedDuringProcess
+                       ? "Refresh calendars" : "Allow calendar access…") {
+                    Task { do { model.calendars = try await EventKitCalendars().choices() } catch { model.message = error.localizedDescription } }
+                }
+                if let calendarApp = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
+                    Button("Open Apple Calendar") { NSWorkspace.shared.open(calendarApp) }
+                }
             }
-            ForEach(model.calendars) { choice in
-                Toggle(choice.title, isOn: Binding(get: { model.settings.selectedCalendarIDs.contains(choice.id) }, set: { selected in
-                    model.settings.selectedCalendarIDs.removeAll { $0 == choice.id }; if selected { model.settings.selectedCalendarIDs.append(choice.id) }
-                })).toggleStyle(.checkbox).padding(.vertical, 4)
+            let accounts = Dictionary(grouping: model.calendars, by: \.account)
+            ForEach(accounts.keys.sorted(using: [KeyPathComparator(\.title), KeyPathComparator(\.kind), KeyPathComparator(\.id)])) { account in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(account.title) · \(account.kind)").font(JottieStyle.font(13, .semibold)).accessibilityAddTraits(.isHeader)
+                    ForEach(accounts[account] ?? []) { choice in
+                        Toggle(choice.title, isOn: Binding(get: { model.settings.selectedCalendarIDs.contains(choice.id) }, set: { selected in
+                            model.settings.selectedCalendarIDs.removeAll { $0 == choice.id }
+                            if selected { model.settings.selectedCalendarIDs.append(choice.id) }
+                        })).toggleStyle(.checkbox)
+                        .accessibilityLabel("\(choice.title), \(account.title), \(account.kind)")
+                    }
+                }.padding(.vertical, 4)
             }
-            let selected = model.calendars.filter { model.settings.selectedCalendarIDs.contains($0.id) }
-            description(selected.isEmpty ? "No available calendars selected. Choose the calendar containing your actual meeting invitations, then Save settings." : "Reading: " + selected.map(\.title).joined(separator: "; "))
-            description("Add your Google account in macOS System Settings → Internet Accounts and enable Calendars, then select its calendars here. Exchange calendars remain supported. A local ‘Default — Calendar’ may be empty even when Google Calendar or Outlook has meetings. Selection changes apply after saving (enable Read the calendar below and relaunch if it was disabled); use a meeting's Speakers tab to attach an earlier event and refresh directory matches.")
+            let availableIDs = Set(model.calendars.map(\.id))
+            if !model.calendars.isEmpty && !Set(model.settings.selectedCalendarIDs).isSubset(of: availableIDs) {
+                description("Some saved calendars are unavailable. Refresh after syncing in Apple Calendar, then select the calendars you want to use.")
+            }
+            if model.calendars.isEmpty && (EKEventStore.authorizationStatus(for: .event) == .fullAccess || EventKitCalendars.grantedDuringProcess) {
+                description("No calendars found. Open Apple Calendar to check which accounts are syncing.")
+            }
+            description("Google Workspace can appear under your email address with a CalDAV / iCloud label. If you’re unsure, find a known Google invitation in Apple Calendar and check which account it belongs to. If it’s missing there, enable Calendars for your Google account in macOS System Settings → Internet Accounts, then refresh here.")
+            description("Select the calendars that contain your invitations and save. Enable Read the calendar below and relaunch if it was off. Use a meeting’s Speakers tab to attach an earlier invitation.")
         }.task {
             if model.calendars.isEmpty && EKEventStore.authorizationStatus(for: .event) == .fullAccess {
                 do { model.calendars = try await EventKitCalendars().choices() }
@@ -298,9 +318,8 @@ import JottieKnowledge
     private var google: some View {
         VStack(alignment: .leading, spacing: 24) {
             JottieSection(title: "Google Calendar", icon: "calendar") {
-                description("Add your Google Workspace account in macOS System Settings → Internet Accounts and enable Calendars. Jottie reads the synced invitations through macOS, including titles, times, invitees and Meet links. No separate Google credentials are stored in Jottie.")
-                Button("Choose Google calendars…") { model.integrationSettingsSection = "Calendars" }
-                description("Load calendars, select the Google calendars containing your meetings, save, and enable Read the calendar. The same selection supplies meeting context, speaker candidates and optional automatic recording. Microsoft calendars can remain selected alongside Google calendars.")
+                description("Jottie reads Google Workspace invitations through macOS Calendar sync. Enable Calendars for your Google account in macOS System Settings → Internet Accounts. The shared calendar list includes Google and Microsoft accounts.")
+                Button("Open synced calendar list…") { model.integrationSettingsSection = "Calendars" }
             }
             JottieSection(title: "Google Meet recording notice", icon: "bubble.left") {
                 Toggle("Automatically announce recording in Google Meet chat", isOn: $model.settings.googleMeetAnnouncement.enabled).toggleStyle(.switch)
@@ -321,9 +340,32 @@ import JottieKnowledge
                     Text("Enter a message of 1–\(GoogleMeetAnnouncementSettings.messageLimit) characters when notices are enabled.")
                         .font(JottieStyle.font(12)).foregroundStyle(.red)
                 }
-                Button("Prepare browser companion…") { model.prepareGoogleMeetCompanion() }
-                description("Choose Prepare browser companion, then follow SETUP.txt in the folder that opens. The companion accesses Meet and its embedded Google Chat composer; it receives no audio, transcripts or Google tokens. Notices are off until you enable and save this setting.")
+                googleMeetBrowserSetup
                 description("The companion supports recognizable English Meet and embedded Chat controls. If chat is disabled, the page changes, another message is being drafted or delivery is uncertain, use Copy Meet notice in the recording bar and check the chat before sending. Safari and ad-hoc calls use manual copying. No transcript or summary publishing is enabled.")
+            }
+        }
+    }
+    private var googleMeetBrowserSetup: some View {
+        let browsers = GoogleMeetCompanionSetup.Browser.allCases.compactMap { browser in
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleIdentifier).map { (browser, $0) }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            if browsers.isEmpty {
+                description("Install Brave, Chrome or Edge to set up the browser companion.")
+            } else {
+                HStack(spacing: 10) {
+                    Menu("Set up browser companion…") {
+                        ForEach(browsers, id: \.0) { browser, application in
+                            Button("Set up in \(browser.rawValue)") {
+                                Task { await model.setUpGoogleMeetCompanion(in: browser, application: application) }
+                            }
+                        }
+                    }.fixedSize()
+                    if model.googleMeetCompanionFolder != nil {
+                        Button("Copy companion folder path") { model.copyGoogleMeetCompanionPath() }
+                    }
+                }
+                description("Choose the browser you use for Meet. Jottie opens its Extensions page and copies the folder path. In that browser profile, turn on Developer mode and choose Load unpacked. Press ⇧⌘G, paste the path and open the folder. Reload any open Meet tabs, then enable and save automatic notices here.")
             }
         }
     }

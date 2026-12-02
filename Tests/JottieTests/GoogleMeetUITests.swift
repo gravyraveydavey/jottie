@@ -28,11 +28,23 @@ import JottieKnowledge
     window.makeKeyAndOrderFront(nil)
     try await Task.sleep(for: .milliseconds(300))
     let view = controller.view; view.layoutSubtreeIfNeeded()
-    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-    view.cacheDisplay(in: view.bounds, to: bitmap)
-    let png = try #require(bitmap.representation(using: .png, properties: [:]))
     let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build/qa")
     try LibraryStore.directory(output)
-    try png.write(to: output.appendingPathComponent("google-meet-settings.png"))
-    #expect(png.count > 20_000)
+    func render(_ name: String) throws {
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: output.appendingPathComponent(name + ".png"))
+        #expect(png.count > 20_000)
+    }
+    try render("google-meet-settings")
+    model.calendars = [
+        .init(id: "work-exchange", title: "Calendar", account: .init(id: "exchange", title: "Work", kind: "Microsoft Exchange")),
+        .init(id: "work-google", title: "Calendar", account: .init(id: "google", title: "Work", kind: "CalDAV / iCloud")),
+    ]
+    model.settings.selectedCalendarIDs = ["work-google"]
+    model.integrationSettingsSection = "Calendars"
+    try await Task.sleep(for: .milliseconds(300))
+    try render("google-calendar-accounts")
 }

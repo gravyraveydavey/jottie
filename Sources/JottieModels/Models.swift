@@ -420,9 +420,21 @@ public protocol MeetingAnalyzer: Sendable {
     func analyze(_ meeting: Meeting, prompt: String, folders: [Folder]) async throws -> Analysis
 }
 public struct CalendarChoice: Sendable, Identifiable {
+    public struct Account: Sendable, Identifiable, Hashable {
+        public let id: String
+        public let title: String
+        public let kind: String
+
+        public init(id: String, title: String, kind: String) {
+            self.id = id; self.title = title; self.kind = kind
+        }
+    }
     public var id: String
     public var title: String
-    public init(id: String, title: String) { self.id = id; self.title = title }
+    public var account: Account
+    public init(id: String, title: String, account: Account) {
+        self.id = id; self.title = title; self.account = account
+    }
 }
 @MainActor public protocol CalendarProvider {
     func choices() async throws -> [CalendarChoice]

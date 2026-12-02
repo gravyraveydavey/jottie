@@ -127,13 +127,23 @@ private func googleFixture() async throws -> (URL, LibraryStore, GoogleMeetNotic
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("jottie-google-setup-\(UUID())")
     defer { try? FileManager.default.removeItem(at: home) }
     let executable = home.appendingPathComponent("An app's folder/$(touch NEVER)/jottie")
-    let folder = try GoogleMeetCompanionSetup.prepare(home: home, executable: executable)
+    let folder = try GoogleMeetCompanionSetup.prepare(for: .brave, home: home, executable: executable)
     let extensionManifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("manifest.json"))) as? [String: Any])
     #expect(extensionManifest["permissions"] as? [String] == ["nativeMessaging"])
     let scripts = try #require(extensionManifest["content_scripts"] as? [[String: Any]])
     #expect(scripts.first?["matches"] as? [String] == ["https://meet.google.com/*", "https://chat.google.com/*"])
-    for browser in ["BraveSoftware/Brave-Browser", "Google/Chrome", "Microsoft Edge"] {
-        let file = home.appendingPathComponent("Library/Application Support/\(browser)/NativeMessagingHosts/com.jottie.google_meet.json")
+    for (browser, directory, page) in [
+        (GoogleMeetCompanionSetup.Browser.brave, "BraveSoftware/Brave-Browser", "brave://extensions/"),
+        (.chrome, "Google/Chrome", "chrome://extensions/"),
+        (.edge, "Microsoft Edge", "edge://extensions/"),
+    ] {
+        let file = home.appendingPathComponent("Library/Application Support/\(directory)/NativeMessagingHosts/com.jottie.google_meet.json")
+        if browser != .brave {
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            let prepared = try GoogleMeetCompanionSetup.prepare(for: browser, home: home, executable: executable)
+            #expect(prepared.path == folder.path)
+        }
+        #expect(browser.extensionsURL.absoluteString == page)
         let host = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         let origins = try #require(host["allowed_origins"] as? [String])
         #expect(origins.count == 1 && origins[0].range(of: #"^chrome-extension://[a-p]{32}/$"#, options: .regularExpression) != nil)
@@ -149,5 +159,6 @@ private func googleFixture() async throws -> (URL, LibraryStore, GoogleMeetNotic
     let arguments = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
     #expect(process.terminationStatus == 0)
     #expect(arguments == "google-meet-host\nchrome-extension://synthetic/\n")
-    _ = try GoogleMeetCompanionSetup.prepare(home: home, executable: executable)
+    let refreshed = try GoogleMeetCompanionSetup.prepare(for: .brave, home: home, executable: executable)
+    #expect(refreshed.path == folder.path)
 }

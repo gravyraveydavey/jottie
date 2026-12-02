@@ -16,9 +16,24 @@ import JottieKnowledge
         guard granted else { throw JottieError.unavailable("Calendar access was denied. Enable it in System Settings.") }
         Self.grantedDuringProcess = true
         store.reset()
-        return store.calendars(for: .event).map {
-            CalendarChoice(id: $0.calendarIdentifier, title: "\($0.source.title) — \($0.title)")
-        }.sorted { $0.title < $1.title }
+        return store.calendars(for: .event).map { calendar in
+            guard let source = calendar.source else {
+                return CalendarChoice(id: calendar.calendarIdentifier, title: calendar.title,
+                    account: .init(id: "", title: "Other calendars", kind: "Unknown account"))
+            }
+            let kind: String
+            switch source.sourceType {
+            case .exchange: kind = "Microsoft Exchange"
+            case .calDAV: kind = "CalDAV / iCloud"
+            case .local: kind = "On My Mac"
+            case .subscribed: kind = "Subscription"
+            case .birthdays: kind = "Birthdays"
+            case .mobileMe: kind = "MobileMe"
+            @unknown default: kind = "Calendar account"
+            }
+            return CalendarChoice(id: calendar.calendarIdentifier, title: calendar.title,
+                account: .init(id: source.sourceIdentifier, title: source.title, kind: kind))
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 }
 
@@ -105,6 +120,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     @Published public var before = Date()
     @Published public var settings = LibrarySettings()
     @Published public var calendars: [CalendarChoice] = []
+    @Published var googleMeetCompanionFolder: URL?
     @Published public var message: String?
     @Published public var working = false
     @Published public private(set) var updatingAllSummaries = false
@@ -855,12 +871,18 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         onCopyTeamsNotice?()
         message = "Recording notice copied. Paste it into the meeting chat."
     }
-    public func prepareGoogleMeetCompanion() {
+    func setUpGoogleMeetCompanion(in browser: GoogleMeetCompanionSetup.Browser, application: URL) async {
         do {
-            let folder = try GoogleMeetCompanionSetup.prepare()
-            NSWorkspace.shared.open(folder)
-            message = "Browser companion prepared. Open SETUP.txt in its folder, then load the companion in Brave, Chrome or Edge."
+            googleMeetCompanionFolder = try GoogleMeetCompanionSetup.prepare(for: browser)
+            copyGoogleMeetCompanionPath()
+            _ = try await NSWorkspace.shared.open([browser.extensionsURL], withApplicationAt: application,
+                                                   configuration: NSWorkspace.OpenConfiguration())
         } catch { message = error.localizedDescription }
+    }
+    func copyGoogleMeetCompanionPath() {
+        guard let folder = googleMeetCompanionFolder else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(folder.path, forType: .string)
     }
     public func copyGoogleMeetNotice() {
         guard let notice = capture.googleMeetNotice, notice.canCopy else { return }

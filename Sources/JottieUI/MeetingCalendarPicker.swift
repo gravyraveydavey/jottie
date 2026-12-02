@@ -82,7 +82,7 @@ import JottieModels
                 do {
                     let saved = try await model.store.settings()
                     events = try await MeetingCalendarEvents.events(for: meeting, selectedIDs: saved.selectedCalendarIDs)
-                    if events.isEmpty { message = "No matching-time events in the selected calendars. Check that Integrations selects the Exchange calendar containing your invitations." }
+                    if events.isEmpty { message = "No events near this recording. Under Settings → Integrations → Calendars, select the synced calendar that contains the invitation." }
                 } catch { message = error.localizedDescription }
                 loading = false
             }
