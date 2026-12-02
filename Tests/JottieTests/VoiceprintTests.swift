@@ -244,8 +244,8 @@ private struct VoiceFixture {
         account: MicrosoftAccount(), publisher: try GraphPublisher(tokens: MicrosoftAccount(), root: f.root))
     await model.reload(); await model.loadDirectoryPeople()
     try await f.assign(donor, employee: "alice")
-    await model.reload()
-    let matched = try #require(model.meetings.first { $0.id == query.id })
+    await model.reevaluateVoices()
+    let matched = try await f.store.meeting(query.id)
     #expect(matched.speakerAttributions?["s1"]?.employeeID == "alice")
     let output = URL(fileURLWithPath: "/tmp/jottie-voice-qa")
     try LibraryStore.directory(output)
@@ -286,8 +286,8 @@ private struct VoiceFixture {
     try render(InlineSpeakers(model: model, meeting: matched), name: "matched-speaker-advanced", height: 1200)
     model.advancedSettings = false
     var settings = try await f.store.settings(); settings.voiceAutoAssign = false; try await f.store.saveSettings(settings)
-    await model.reload()
-    let suggested = try #require(model.meetings.first { $0.id == query.id })
+    await model.reevaluateVoices()
+    let suggested = try await f.store.meeting(query.id)
     #expect(suggested.voiceSuggestions?["s1"]?.employeeID == "alice")
     try render(InlineSpeakers(model: model, meeting: suggested), name: "suggested-speaker", height: 1200)
 }
@@ -305,7 +305,7 @@ private struct VoiceFixtureAnalyzer: MeetingAnalyzer {
         Segment(id: "s1", speaker: "me", startMS: 0, endMS: 10000, text: "Invented microphone speech.")])
     try await f.store.save(mic)
     var settings = try await f.store.settings(); settings.analysisEnabled = true; try await f.store.saveSettings(settings)
-    let coordinator = try KnowledgeCoordinator(store: f.store, analyzer: VoiceFixtureAnalyzer(), defaultSpeakerName: { "Configured Owner" })
+    let coordinator = try KnowledgeCoordinator(store: f.store, analyzer: VoiceFixtureAnalyzer(), identityRunner: EmptyIdentityRunner(), defaultSpeakerName: { "Configured Owner" })
     try await coordinator.regenerate(mic.id)
     #expect(try await f.store.meeting(mic.id).speakerNames["me"] == nil)
 }
@@ -412,4 +412,19 @@ private struct VoiceFixtureAnalyzer: MeetingAnalyzer {
         generation: settings.voiceLearningGeneration, modelID: "synthetic-model", originalSegments: donor.segments, samples: samples))
     try await f.store.setSpeakerAssignment(segmentIDs: ["confirmed"], name: "Alice Example", role: nil, employeeID: "alice", meetingID: donor.id)
     #expect(try await f.store.refreshVoiceMatches().enrolledPeople == 1)
+}
+
+@Test @MainActor func disablingLearningInSettingsRemovesVoiceAssignmentsWithoutWaitingForBackgroundWork() async throws {
+    let f = try await VoiceFixture.create(); defer { try? FileManager.default.removeItem(at: f.root) }
+    let donor = try await f.recording("synthetic-consent-donor"), query = try await f.recording("synthetic-consent-query")
+    try await f.assign(donor, employee: "alice")
+    _ = try await f.store.refreshVoiceMatches()
+    #expect(try await f.store.meeting(query.id).speakerAttributions?["s1"]?.method == "voice")
+    let model = LibraryViewModel(store: f.store, coordinator: try KnowledgeCoordinator(store: f.store),
+        account: MicrosoftAccount(), publisher: try GraphPublisher(tokens: MicrosoftAccount(), root: f.root))
+    await model.reload()
+    model.settings.voiceLearningEnabled = false
+    #expect(await model.saveSettings(processPending: false))
+    #expect(try await f.store.meeting(query.id).speakerAttributions == nil)
+    #expect(try await f.store.meeting(donor.id).speakerAttributions?["s1"]?.method == "manual")
 }

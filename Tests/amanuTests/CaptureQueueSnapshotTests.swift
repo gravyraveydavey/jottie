@@ -24,4 +24,38 @@ import Testing
         #expect(items.first?.detail == "Synthetic decode failure")
         #expect(CaptureQueueSnapshot.retryableSessions(in: root).isEmpty) // no audio: cannot retry
     }
+
+    @Test(.freshHome) func removedTranscriptionKeepsAudioAndIsNotRediscovered() async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("2026-11-01 10-00")
+        let before = try SessionMeta.read(from: dir)
+        let files = before.tracks.map { dir.appendingPathComponent($0.file) }
+        let audio = try files.map { try Data(contentsOf: $0) }
+        try CaptureQueueSnapshot.remove(dir.path, in: recordings.root)
+        #expect(CaptureQueueSnapshot.items(in: recordings.root).isEmpty)
+        #expect(TranscriptionCoordinator.pendingSessions(in: recordings.root).isEmpty)
+        let engine = FakeEngine("parakeet")
+        let coordinator = TranscriptionCoordinator(engine: engine, onStop: { nil })
+        await coordinator.enqueue(dir)
+        await coordinator.resumePending(root: recordings.root)
+        await coordinator.waitUntilIdle()
+        #expect(engine.counts.heard.isEmpty)
+        #expect(try files.map { try Data(contentsOf: $0) } == audio)
+        #expect(SessionState.value(dir, SessionState.Key.transcriptionFailed) == nil)
+        #expect(PostProcessor.markForRetranscription(dir))
+        #expect(CaptureQueueSnapshot.items(in: recordings.root).count == 1)
+    }
+
+    @Test(.freshHome) func activeTranscriptionCannotBeRemoved() throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("2026-11-01 11-00")
+        try SessionClaim.acquire(dir, stage: .transcribe)
+        defer { SessionClaim.release(dir) }
+        SessionState.update(dir, with: [SessionState.Key.transcriptionPhase: "echo"])
+        #expect(CaptureQueueSnapshot.items(in: recordings.root).first?.detail == "Removing acoustic echo")
+        #expect(throws: SessionClaim.Busy.self) { try CaptureQueueSnapshot.remove(dir.path, in: recordings.root) }
+        #expect(SessionState.value(dir, SessionState.Key.transcriptionRemoved) == nil)
+    }
 }

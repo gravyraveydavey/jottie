@@ -63,7 +63,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public let account: MicrosoftAccount
     public let publisher: GraphPublisher
     @Published public var capture = CapturePresentation()
-    @Published public var meetings: [Meeting] = []
+    @Published public var meetings: [MeetingOverview] = []
     @Published public var trash: [TrashEntry] = []
     @Published public var bambooStatus = "Not connected"
     @Published public var voiceStatus = "Voice learning is off"
@@ -73,15 +73,18 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     @Published public var voiceCaptureTuning: [UUID: VoiceTuning] = [:]
     @Published public var syncingBamboo = false
     @Published public var bambooKey = ""
-    @Published public var directoryPeople: [DirectoryPerson] = []
+    @Published public var directoryPeople: [DirectoryPerson] = [] {
+        didSet { if directoryPeople != oldValue { speakerChoices = SpeakerChoiceIndex(people: directoryPeople) } }
+    }
+    public private(set) var speakerChoices = SpeakerChoiceIndex()
     public var captureSettings: CaptureSettingsController?
-    @Published public var hits: [SearchHit] = []
+    @Published public var hits: [OverviewHit] = []
     @Published public var folders: [Folder] = []
     @Published public var contexts: [UUID: FolderContext] = [:]
     @Published public var jobs: [WorkStatus] = []
     @Published public var progress = ProcessingProgress()
-    @Published public var selection = Set<UUID>()
-    @Published public var focusedMeetingID: UUID?
+    @Published public var selection = Set<UUID>() { didSet { scheduleDetailLoad() } }
+    @Published public var focusedMeetingID: UUID? { didSet { scheduleDetailLoad() } }
     @Published public var oldestFirst = false
     @Published public var appearance = UserDefaults.standard.string(forKey: "jottie.appearance") ?? "system" {
         didSet { if persistPresentation { UserDefaults.standard.set(appearance, forKey: "jottie.appearance") } }
@@ -150,7 +153,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         cleanupJob(for: meeting)?.sectionProgress ?? (cleanupProcessingID == meeting.id ? cleanupProgress : "Preparing cleanup preview…")
     }
     public func summaryJob(for meeting: Meeting) -> WorkStatus? {
-        jobs.first { $0.id == "analysis:\(meeting.id):\(meeting.transcriptRevision):\(savedSettings.analysisRevision)" }
+        jobs.first { $0.id == "analysis:\(meeting.id):\(meeting.processingRevision):\(savedSettings.analysisRevision)" }
     }
     public func isSummarizing(_ meeting: Meeting) -> Bool {
         summaryProcessingID == meeting.id || summaryJob(for: meeting)?.state == "running"
@@ -176,8 +179,9 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     }
     private func refreshWorkStatus() async {
         do {
-            jobs = try await coordinator.ledger.statuses()
-            progress = try await coordinator.processingProgress()
+            let statuses = try await coordinator.ledger.statuses(), current = try await coordinator.processingProgress()
+            if jobs != statuses { jobs = statuses }
+            if progress != current { progress = current }
         } catch { message = error.localizedDescription }
     }
     public func cancelTranscriptCleanup() { cleanupTask?.cancel() }
@@ -191,8 +195,20 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         do { try await store.restoreOriginalTranscript(meetingID: meeting.id, expectedRevision: meeting.transcriptRevision); await reload() }
         catch { message = error.localizedDescription }
     }
-    public func updateRecordingContext(_ meeting: Meeting, playback: String?, note: String) async throws {
-        try await store.setRecordingContext(playback: playback, note: note, meetingID: meeting.id)
+    public func updateRecordingContext(_ meeting: Meeting, playback: String?, note: String,
+                                       microphoneUsage: MicrophoneUsage? = nil, microphoneOwner: String? = nil) async throws {
+        try await store.setRecordingContext(playback: playback, note: note, meetingID: meeting.id,
+                                            microphoneUsage: microphoneUsage, microphoneOwner: microphoneOwner)
+        await reload()
+    }
+    public func reconcileSpeakers(_ meeting: Meeting) async {
+        guard !working else { return }
+        working = true; defer { working = false }
+        do {
+            let updated = try await coordinator.reconcileSpeakers(meeting.id)
+            await refreshMeeting(updated.id)
+            message = updated.unresolvedIdentityReasons.isEmpty ? "Speaker reconciliation complete." : "Reconciliation complete; some identities remain uncertain. See Speakers for details."
+        } catch { message = error.localizedDescription }
         await reload()
     }
     private let persistPresentation: Bool
@@ -211,6 +227,15 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public var onLive: ((Bool) -> Void)?
     public var onImportMedia: (([URL]) -> Void)?
     public var onRetryTranscription: (() -> Void)?
+    public var onRemoveTranscription: ((String) throws -> Void)?
+    public func removeTranscriptionFromQueue(_ item: CaptureQueueItem) {
+        guard let onRemoveTranscription else { return }
+        do {
+            try onRemoveTranscription(item.id)
+            capture.transcriptionItems.removeAll { $0.id == item.id }
+            message = "Transcription removed from the queue. Audio retained."
+        } catch { message = error.localizedDescription }
+    }
     public init(store: LibraryStore, coordinator: KnowledgeCoordinator, account: MicrosoftAccount, publisher: GraphPublisher,
                 cleanupRunner: (any StructuredRunner)? = nil) {
         self.store = store; self.coordinator = coordinator; self.account = account; self.publisher = publisher
@@ -219,28 +244,111 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         if persistPresentation { advancedSettings = UserDefaults.standard.bool(forKey: "jottie.advancedSettings") }
     }
     public var selectedFolder: Folder? { folders.first { $0.id.uuidString == location } }
-    public var selectedMeeting: Meeting? {
-        if let focusedMeetingID, selection.contains(focusedMeetingID) { return meetings.first { $0.id == focusedMeetingID } }
-        return hits.first { selection.contains($0.id) }?.meeting ?? meetings.first { selection.contains($0.id) }
+    @Published private var loadedMeeting: Meeting?
+    @Published public private(set) var loadingDetail = false
+    private var detailTask: Task<Void, Never>?
+    private var detailRequest = UUID()
+    private var detailLoadingID: UUID?
+    private var detailLoadTask: Task<Meeting, Error>?
+    private var reloadTask: Task<Void, Never>?
+    private var loadedOverviewRevision: String?
+    private var reloadRequested = false
+    private var presentedVoiceReport: VoiceprintReport?
+    private var voiceRefreshTask: Task<Void, Never>?
+    private var voiceRefreshRequested = false
+    private var searchRequest = UUID()
+    private var detailID: UUID? {
+        if let focusedMeetingID, selection.contains(focusedMeetingID) { return focusedMeetingID }
+        return hits.first { selection.contains($0.id) }?.id ?? meetings.first { selection.contains($0.id) }?.id
+    }
+    public var selectedMeeting: Meeting? { loadedMeeting.flatMap { $0.id == detailID ? $0 : nil } }
+    private func scheduleDetailLoad() {
+        detailTask?.cancel()
+        detailTask = Task { [weak self] in await self?.loadSelectedMeeting() }
+    }
+    public func loadSelectedMeeting(force: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        if !force, let loadedMeeting, loadedMeeting.id == detailID { return }
+        guard let id = detailID else {
+            detailRequest = UUID(); loadedMeeting = nil; loadingDetail = false; return
+        }
+        let task: Task<Meeting, Error>, request: UUID
+        if !force, detailLoadingID == id, let detailLoadTask {
+            task = detailLoadTask; request = detailRequest
+        } else {
+            request = UUID(); detailRequest = request
+            let store = self.store
+            task = Task { try await store.meeting(id) }
+            detailLoadingID = id; detailLoadTask = task
+        }
+        loadingDetail = true
+        let span = store.diagnostics.begin(.detailLoad)
+        defer {
+            store.diagnostics.end(span)
+            if detailRequest == request { loadingDetail = false; detailLoadingID = nil; detailLoadTask = nil }
+        }
+        do {
+            let value = try await task.value
+            guard !Task.isCancelled, detailRequest == request, detailID == id else { return }
+            if loadedMeeting != value { loadedMeeting = value }
+        } catch {
+            if detailRequest == request, !Task.isCancelled { message = error.localizedDescription }
+        }
+    }
+    /// Refresh only the committed entity; no maintenance or job discovery here.
+    public func refreshMeeting(_ id: UUID) async {
+        do {
+            let value = try await store.meeting(id), overview = MeetingOverview(value)
+            let voiceInputsChanged = meetings.first { $0.id == id }?.voiceInputRevision != overview.voiceInputRevision
+            if let i = meetings.firstIndex(where: { $0.id == id }) { meetings[i] = overview }
+            else { meetings.append(overview) }
+            if detailID == id { detailRequest = UUID(); detailLoadTask = nil; detailLoadingID = nil; loadedMeeting = value; loadingDetail = false }
+            recomputePresentation()
+            searchRequest = UUID()
+            await search()
+            if voiceInputsChanged && savedSettings.voiceLearningEnabled { scheduleVoiceRefresh() }
+        } catch { message = error.localizedDescription }
+    }
+    private func scheduleVoiceRefresh() {
+        voiceRefreshRequested = true
+        guard voiceRefreshTask == nil else { return }
+        voiceRefreshTask = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.voiceRefreshRequested = false
+                do { _ = try await self.store.refreshVoiceMatches() }
+                catch { if !self.voiceRefreshRequested { self.voiceStatus = "Voice re-evaluation failed: " + error.localizedDescription } }
+                await self.reload()
+            } while self.voiceRefreshRequested && !Task.isCancelled
+            self.voiceRefreshTask = nil
+        }
     }
     public var locationTitle: String {
         selectedFolder?.name ?? ["all": "All meetings", "inbox": "Import", "starred": "Starred", "queue": "Queue", "trash": "Trash", "settings": "Settings"][location] ?? "Meetings"
     }
     public var colorScheme: ColorScheme? { appearance == "system" ? nil : appearance == "dark" ? .dark : .light }
     public var settingsDirty: Bool { settings != savedSettings }
-    public var outdatedMeetings: [Meeting] { meetings.filter { $0.analysis?.promptRevision != savedSettings.analysisRevision } }
-    public var staleFolders: [Folder] {
-        folders.filter { folder in
-            let ids = LibraryStore.descendants(folder.id, in: folders)
-            return meetings.contains { $0.folderID.map(ids.contains) == true } && contexts[folder.id]?.inputRevision != LibraryStore.contextFingerprint(folder: folder, folders: folders, meetings: meetings, settings: savedSettings)
-        }
-    }
+    @Published public private(set) var outdatedMeetings: [MeetingOverview] = []
+    @Published public private(set) var staleFolders: [Folder] = []
+    private var savedAnalysisRevision = ""
     public var updateCount: Int { outdatedMeetings.count + staleFolders.count }
-    public func folderMeetings(_ folder: Folder) -> [Meeting] {
+    public func folderMeetings(_ folder: Folder) -> [MeetingOverview] {
         let ids = LibraryStore.descendants(folder.id, in: folders)
         return meetings.filter { $0.folderID.map(ids.contains) == true }
     }
+    private func recomputePresentation() {
+        savedAnalysisRevision = savedSettings.analysisRevision
+        let outdated = meetings.filter { $0.promptRevision != savedAnalysisRevision }
+        if outdatedMeetings != outdated { outdatedMeetings = outdated }
+        let stale = folders.filter { folder in
+            let ids = LibraryStore.descendants(folder.id, in: folders)
+            return meetings.contains { $0.folderID.map(ids.contains) == true }
+                && contexts[folder.id]?.inputRevision != LibraryStore.contextFingerprint(folder: folder, folders: folders, overviews: meetings, settings: savedSettings)
+        }
+        if staleFolders != stale { staleFolders = stale }
+    }
     public func navigate(_ destination: String) {
+        searchRequest = UUID(); searchKey = ""; requestedPages = 1
         location = destination; query = ""; tag = ""; selection = []; focusedMeetingID = nil
         autoSelectNextSearch = ["all", "inbox", "starred"].contains(destination)
         Task { await search() }
@@ -262,8 +370,35 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         query = ""; tag = ""; filterDates = false; autoSelectNextSearch = false
         selection = [id]; focusedMeetingID = id
     }
+    public func toggleStar(_ overview: MeetingOverview) async {
+        do { try await store.setStarred(!overview.starred, meetingID: overview.id); await refreshMeeting(overview.id) }
+        catch { message = error.localizedDescription }
+    }
+    public func regenerate(_ overview: MeetingOverview) async {
+        do { await regenerate(try await store.meeting(overview.id)) }
+        catch { message = error.localizedDescription }
+    }
+    public func isSummarizing(_ overview: MeetingOverview) -> Bool {
+        summaryProcessingID == overview.id || jobs.contains { $0.id == "analysis:\(overview.id):\(overview.transcriptRevision):\(savedAnalysisRevision)" && $0.state == "running" }
+    }
+    public func processingStatus(for overview: MeetingOverview) -> String? {
+        if isSummarizing(overview) { return "Updating summary…" }
+        if cleanupProcessingID == overview.id || jobs.contains(where: { $0.id.hasPrefix("cleanup:\(overview.id):") && $0.state == "running" }) { return "Cleaning transcript…" }
+        return nil
+    }
+    public func exportPerformanceDiagnostics() {
+        let panel = NSSavePanel(); panel.nameFieldStringValue = "Jottie-performance.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                var snapshot = store.diagnostics.snapshot()
+                snapshot.work = try await coordinator.ledger.metrics()
+                try Codec.encode(snapshot).write(to: url, options: .atomic)
+            } catch { message = error.localizedDescription }
+        }
+    }
     public func toggleStar(_ meeting: Meeting) async {
-        do { try await store.setStarred(meeting.starred != true, meetingID: meeting.id); await reload() }
+        do { try await store.setStarred(meeting.starred != true, meetingID: meeting.id); await refreshMeeting(meeting.id) }
         catch { message = error.localizedDescription }
     }
     public func updateSummaries() async {
@@ -272,24 +407,43 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         working = true; updatingAllSummaries = true
         defer { working = false; updatingAllSummaries = false }
         do {
-            for meeting in outdatedMeetings where meeting.analysis != nil || meeting.sourceMetadata?["cleanupNeedsSummary"] == "true" {
+            for meeting in outdatedMeetings where meeting.analysisID != nil || meeting.cleanupNeedsSummary {
                 summaryProcessingID = meeting.id
                 try await coordinator.regenerate(meeting.id, statusChanged: { [weak self] in await self?.reload() })
                 summaryProcessingID = nil
                 await reload()
             }
-            await coordinator.run(updateNow: true); await reload()
+            await coordinator.run(); await reload()
         } catch { message = error.localizedDescription; await reload() }
         summaryProcessingID = nil
     }
     public func regenerate(_ meeting: Meeting) async {
-        guard !working else { return }
-        working = true; summaryProcessingID = meeting.id
-        defer { working = false; summaryProcessingID = nil }
-        do { try await coordinator.regenerate(meeting.id, statusChanged: { [weak self] in await self?.reload() }); await reload() }
+        let ownsWorking = !working
+        if ownsWorking { working = true; summaryProcessingID = meeting.id }
+        defer { if ownsWorking { working = false; summaryProcessingID = nil } }
+        do {
+            let queued = try await coordinator.regenerate(meeting.id, statusChanged: { [weak self] in await self?.reload() })
+            if queued { message = "Summary added to the queue." }
+            await reload()
+        }
         catch { message = error.localizedDescription; await reload() }
     }
-    public var tags: [String] { Array(Set(meetings.flatMap { $0.analysis?.analysis.tags ?? [] })).sorted() }
+    public func summaryActionLabel(for meeting: Meeting) -> String {
+        if isSummarizing(meeting) { return meeting.analysis == nil ? "Generating summary…" : "Updating summary…" }
+        if summaryJob(for: meeting)?.state == "pending" { return "Summary queued" }
+        return meeting.analysis == nil ? "Generate summary" : "Regenerate summary"
+    }
+    public func summaryActionIcon(for meeting: Meeting) -> String {
+        meeting.analysis == nil ? "sparkles" : "arrow.triangle.2.circlepath"
+    }
+    public func removeFromQueue(_ job: WorkStatus) async {
+        do {
+            try await coordinator.removeWork(job)
+            await refreshWorkStatus()
+            message = "Task removed from the queue."
+        } catch { message = error.localizedDescription }
+    }
+    public var tags: [String] { Array(Set(meetings.flatMap(\.tags))).sorted() }
     public var flatFolders: [(folder: Folder, depth: Int)] {
         func walk(_ parent: UUID?, depth: Int) -> [(Folder, Int)] {
             guard depth <= folders.count else { return [] }
@@ -299,52 +453,85 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         return walk(nil, depth: 0)
     }
     public func reload() async {
+        if let reloadTask { reloadRequested = true; await reloadTask.value; return }
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.reloadRequested = false
+                await self.reloadSnapshot()
+            } while self.reloadRequested && !Task.isCancelled
+        }
+        reloadTask = task
+        await task.value
+        reloadTask = nil
+    }
+    /// Polling reads a cheap projection token and queue state. Maintenance is
+    /// owned by the coordinator/bridge, not by the window's refresh timer.
+    private func reloadSnapshot() async {
+        let span = store.diagnostics.begin(.overviewReload); defer { store.diagnostics.end(span) }
         do {
-            try await store.purgeTrash()
-            do {
-                let voiceReport = try await store.refreshVoiceMatches()
-                voiceStatus = voiceReport.message; voiceEvidenceCounts = voiceReport.usableWindows
-                voiceDiagnostics = voiceReport.diagnostics; voiceCaptureTuning = voiceReport.captureTuning
-            } catch { voiceStatus = "Voice re-evaluation failed: " + error.localizedDescription }
-            trash = try await store.trashEntries()
-            meetings = try await store.meetings(); folders = try await store.folders()
-            if !loadedSettings {
-                settings = try await store.settings(); savedSettings = settings
-                loadedSettings = true
+            let revision = try await store.overviewRevision()
+            if revision != loadedOverviewRevision {
+                let values = try await store.overviews(), tree = try await store.folders()
+                let saved = try await store.settings()
+                if !loadedSettings || settings == savedSettings { settings = saved }
+                savedSettings = saved; loadedSettings = true
+                var loaded: [UUID: FolderContext] = [:]
+                for folder in tree { loaded[folder.id] = try await store.context(folder.id) }
+                if meetings != values { meetings = values }
+                let available = Set(values.map(\.id))
+                selection.formIntersection(available)
+                if let focusedMeetingID, !available.contains(focusedMeetingID) { self.focusedMeetingID = nil }
+                if folders != tree { folders = tree }
+                if contexts != loaded { contexts = loaded }
+                trash = try await store.trashEntries()
+                recomputePresentation()
+                let hadDetail = loadedOverviewRevision != nil
+                loadedOverviewRevision = revision
+                searchRequest = UUID()
+                await search()
+                await loadSelectedMeeting(force: hadDetail)
             }
-            var loaded: [UUID: FolderContext] = [:]
-            for folder in folders { loaded[folder.id] = try await store.context(folder.id) }
-            contexts = loaded; jobs = try await coordinator.ledger.statuses()
-            progress = try await coordinator.processingProgress()
-            await search()
+            if let report = await store.cachedVoiceReport(), report != presentedVoiceReport {
+                presentedVoiceReport = report
+                voiceStatus = report.message; voiceEvidenceCounts = report.usableWindows
+                voiceDiagnostics = report.diagnostics; voiceCaptureTuning = report.captureTuning
+            }
+            await refreshWorkStatus()
         } catch { message = error.localizedDescription }
+    }
+    private var currentSearchKey: String {
+        "\(location)|\(oldestFirst)|\(query)|\(tag)|\(filterDates)|\(filterDates ? after.timeIntervalSince1970 : 0)|\(filterDates ? before.timeIntervalSince1970 : 0)"
     }
     public func search() async {
         do {
-            guard !["trash", "settings", "queue"].contains(location) else { hits = []; hasMore = false; return }
+            guard !["trash", "settings", "queue"].contains(location) else { searchRequest = UUID(); searchKey = ""; hits = []; hasMore = false; return }
             var search = SearchQuery()
             search.text = query; search.folderID = selectedFolder?.id; search.inbox = location == "inbox"
             search.starredOnly = location == "starred"; search.oldestFirst = oldestFirst
             search.tag = tag.isEmpty ? nil : tag
             if filterDates { search.after = after; search.before = before }
-            let key = "\(location)|\(oldestFirst)|\(query)|\(tag)|\(filterDates)|\(search.after?.timeIntervalSince1970 ?? 0)|\(search.before?.timeIntervalSince1970 ?? 0)"
-            if key != searchKey { searchKey = key; requestedPages = 1 }
+            let key = currentSearchKey
+            if key != searchKey { searchKey = key; requestedPages = 1; searchRequest = UUID() }
+            let request = searchRequest
             search.limit = 100
-            var loaded: [SearchHit] = []
+            var loaded: [OverviewHit] = []
             var more = false
             for page in 0..<requestedPages {
-                search.offset = page * 100
-                let next = try await store.search(search)
+                search.offset = 0
+                if page > 0, let last = loaded.last { search.cursor = SearchCursor(startedAt: last.meeting.startedAt, id: last.id) }
+                let next = try await store.searchOverviews(search)
                 loaded += next
                 more = next.count == 100
                 if !more { break }
             }
-            if searchKey == key {
-                hits = loaded; hasMore = more
+            if !Task.isCancelled, searchRequest == request, searchKey == key, currentSearchKey == key {
+                if hits != loaded { hits = loaded }; if hasMore != more { hasMore = more }
                 let filtered = !query.isEmpty || !tag.isEmpty || filterDates || location == "starred"
                 if filtered { selection.formIntersection(loaded.map(\.id)) }
                 if selection.isEmpty && (autoSelectNextSearch || filtered), let first = loaded.first { select(first.id) }
                 autoSelectNextSearch = false
+                if selectedMeeting == nil { await loadSelectedMeeting() }
             }
         } catch { message = error.localizedDescription }
     }
@@ -353,7 +540,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         updatingVoices = true
         defer { updatingVoices = false }
         do {
-            let report = try await store.refreshVoiceMatches()
+            let report = try await store.refreshVoiceMatches(force: true)
             message = report.message + " · \(report.changedMeetings) meetings updated. Existing summaries are unchanged."
             await reload()
         } catch { message = error.localizedDescription }
@@ -369,12 +556,35 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
             message = "Local voice evidence erased and voice learning switched off. Manual speaker corrections are retained."
         } catch { message = error.localizedDescription }
     }
-    public func loadMore() async { requestedPages += 1; await search() }
+    public func loadMore() async {
+        guard hasMore, let last = hits.last else { return }
+        let key = searchKey, request = UUID(); searchRequest = request
+        requestedPages += 1
+        var query = SearchQuery()
+        query.text = self.query; query.folderID = selectedFolder?.id; query.inbox = location == "inbox"
+        query.starredOnly = location == "starred"; query.oldestFirst = oldestFirst
+        query.tag = tag.isEmpty ? nil : tag
+        if filterDates { query.after = after; query.before = before }
+        query.limit = 100; query.cursor = SearchCursor(startedAt: last.meeting.startedAt, id: last.id)
+        do {
+            let page = try await store.searchOverviews(query)
+            guard !Task.isCancelled, searchKey == key, currentSearchKey == key, searchRequest == request else { return }
+            let existing = Set(hits.map(\.id))
+            hits += page.filter { !existing.contains($0.id) }
+            hasMore = page.count == 100
+        } catch { message = error.localizedDescription }
+    }
     @discardableResult public func saveSettings(processPending: Bool = true) async -> Bool {
+        let previous = savedSettings
         do {
             settings.codexModel = settings.codexModel.trimmingCharacters(in: .whitespacesAndNewlines)
             if settings.bambooEnabled { settings.bambooCompany = try BambooHR.company(settings.bambooCompany) }
             try await store.saveSettings(settings); settings = try await store.settings(); savedSettings = settings
+            // Consent changes retain immediate cleanup semantics even though
+            // routine overview refresh no longer performs voice maintenance.
+            if previous.voiceLearningEnabled && !settings.voiceLearningEnabled {
+                _ = try await store.refreshVoiceMatches(force: true)
+            } else if settings.voiceLearningEnabled { scheduleVoiceRefresh() }
             message = "Settings saved. Existing analyses are unchanged."
             await reload()
             if processPending { Task { await coordinator.run(); await reload() } }
@@ -464,6 +674,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
                 let report = try await store.importTranscripts(from: documents)
                 message = "Imported/updated \(report.imported) transcripts; \(report.unchanged) unchanged, \(report.failures.count) could not be read. Originals preserved."
                     + report.failures.prefix(3).map { "\n" + $0 }.joined()
+                await reload()
                 await coordinator.run(); await reload()
             } catch { message = error.localizedDescription }
         }
@@ -481,6 +692,10 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public func updateNow() async {
         working = true; defer { working = false }
         await coordinator.run(updateNow: true); await reload()
+    }
+    public func processQueue() async {
+        working = true; defer { working = false }
+        await coordinator.run(); await reload()
     }
     public func regenerate() async {
         guard !working else { return }
@@ -502,7 +717,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
             message = "Open Transcript → Cleanup suggestions to review options and start cleanup again."
             return
         }
-        do { try await coordinator.ledger.retry(job.id); await coordinator.run(updateNow: true); await reload() }
+        do { try await coordinator.retryWork(job); await reload() }
         catch { message = error.localizedDescription }
     }
     public func trashSelection() {
@@ -530,7 +745,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
             let saved = try await store.settings()
             guard saved.bambooEnabled else { message = "Connect BambooHR in Settings → Integrations first."; return }
             let company = try BambooHR.company(saved.bambooCompany)
-            let directory = try PeopleDirectory(root: store.root)
+            let directory = try await store.peopleDirectory()
             let matches = try await directory.matching(current.directoryIdentityCandidates, company: company)
             _ = try await store.setParticipantContext(matches, meetingID: current.id)
             await reload()
@@ -547,13 +762,16 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     }
     public func loadDirectoryPeople() async {
         guard savedSettings.bambooEnabled, let company = try? BambooHR.company(savedSettings.bambooCompany) else { directoryPeople = []; return }
-        do { directoryPeople = try await PeopleDirectory(root: store.root).snapshot(company: company).people }
+        do {
+            let people = try await store.peopleDirectory().snapshot(company: company).people
+            if directoryPeople != people { directoryPeople = people }
+        }
         catch { message = error.localizedDescription }
     }
     public func saveAliases(_ text: String, for person: DirectoryPerson) async {
         do {
             let company = try BambooHR.company(savedSettings.bambooCompany)
-            let directory = try PeopleDirectory(root: store.root)
+            let directory = try await store.peopleDirectory()
             try await directory.setAliases(text.components(separatedBy: ","), employeeID: person.id, company: company)
             await loadDirectoryPeople()
             message = "Aliases saved locally. Regenerate a meeting to use them in new analysis."
@@ -562,10 +780,10 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public func refreshBambooStatus() async {
         guard let company = try? BambooHR.company(settings.bambooCompany) else { bambooStatus = "Enter a company address to connect."; return }
         do {
-            let directory = try PeopleDirectory(root: store.root)
+            let directory = try await store.peopleDirectory()
             let snapshot = try await directory.snapshot(company: company)
             guard (try? BambooHR.company(settings.bambooCompany)) == company else { return }
-            directoryPeople = snapshot.people
+            if directoryPeople != snapshot.people { directoryPeople = snapshot.people }
             bambooStatus = snapshot.syncedAt.map { "\(snapshot.people.count) people · Last synced \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Not synced yet"
         } catch { bambooStatus = error.localizedDescription }
     }
@@ -582,7 +800,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
             // Commit only after a complete successful fetch. A failure keeps the previous cache intact.
             try BambooKeychain.save(secret, company: company)
             bambooKey = ""
-            let directory = try PeopleDirectory(root: store.root)
+            let directory = try await store.peopleDirectory()
             try await directory.replace(people, company: company)
             settings.bambooCompany = company; settings.bambooEnabled = true
             guard await saveSettings(processPending: false) else { return }
@@ -593,7 +811,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public func disconnectBamboo() async {
         do {
             if let company = try? BambooHR.company(settings.bambooCompany) { try BambooKeychain.remove(company: company) }
-            let directory = try PeopleDirectory(root: store.root); try await directory.clear()
+            let directory = try await store.peopleDirectory(); try await directory.clear()
             settings.bambooEnabled = false; bambooKey = ""
             _ = await saveSettings(processPending: false); await refreshBambooStatus()
         } catch { message = error.localizedDescription }

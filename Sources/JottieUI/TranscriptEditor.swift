@@ -75,7 +75,7 @@ struct TranscriptPassageDraft {
             do {
                 try await model.store.editTranscriptPassage(meetingID: meetingID, segmentID: segment.id,
                     text: draft.text, expectedText: draft.originalText)
-                await model.reload()
+                await model.refreshMeeting(meetingID)
                 if model.transcriptEditDrafts[key]?.text == draft.text { model.transcriptEditDrafts[key] = nil }
             } catch { self.error = error.localizedDescription; model.message = error.localizedDescription; await model.reload() }
             saving = false
@@ -109,15 +109,11 @@ struct TranscriptPassageDraft {
     @ViewState private var saving = false
     @ViewState private var error: String?
     private var invited: [SpeakerChoice] {
-        let needle = NameAliases.normalise(query)
-        return SpeakerChoice.calendarCandidates(for: meeting, people: model.directoryPeople).filter { choice in
-            needle.isEmpty || (NameAliases.all(name: choice.name, aliases: nil) + [choice.email ?? ""])
-                .contains { NameAliases.normalise($0).contains(needle) }
-        }
+        model.speakerChoices.calendarCandidates(for: meeting, query: query)
     }
     private var matches: [SpeakerChoice] {
         let shortlisted = Set(invited.map(\.id))
-        return SpeakerChoice.directoryMatches(query, people: model.directoryPeople).filter { !shortlisted.contains($0.id) }
+        return model.speakerChoices.directoryMatches(query).filter { !shortlisted.contains($0.id) }
     }
     private var listHeight: CGFloat {
         let count = invited.count + (query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -128,7 +124,7 @@ struct TranscriptPassageDraft {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             TextField("Search or enter a name", text: $query).textFieldStyle(JottieInputStyle())
-                .accessibilityLabel("Search BambooHR speakers")
+                .accessibilityLabel("Search calendar attendees and BambooHR speakers")
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if !invited.isEmpty {
@@ -167,8 +163,10 @@ struct TranscriptPassageDraft {
         saving = true; error = nil
         Task {
             do {
+                let span = model.store.diagnostics.begin(.speakerAssignment)
+                defer { model.store.diagnostics.end(span) }
                 try await model.store.assignTranscriptSpeaker(meetingID: meeting.id, label: label, assignment: assignment)
-                await model.reload(); didAssign()
+                await model.refreshMeeting(meeting.id); didAssign()
             } catch { self.error = error.localizedDescription; saving = false }
         }
     }

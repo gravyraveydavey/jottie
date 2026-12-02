@@ -11,7 +11,9 @@ enum SessionState {
         /// Present when a session was retired without a transcript.
         static let transcriptionFailed = "transcription_failed"
         static let transcriptionDeferred = "transcription_deferred"
+        static let transcriptionRemoved = "transcription_removed_from_queue"
         static let transcriptionAttempts = "transcription_attempts"
+        static let transcriptionPhase = "transcription_phase"
         /// Optional per-session choice made from Recordings' Re-transcribe
         /// context menu. It survives another manual retry as the last choice.
         static let transcriptionEngine = "transcription_engine"

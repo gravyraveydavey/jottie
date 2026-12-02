@@ -122,8 +122,8 @@ private func addressedCandidate(label: String = "them 1", name: String = "Dave W
 
 private actor SpeakerPromptRunner: StructuredRunner {
     var prompt = ""
-    let output: Analysis
-    init(output: Analysis) { self.output = output }
+    let output: IdentityResolution
+    init(output: IdentityResolution) { self.output = output }
     func run(prompt: String, schema: Data) throws -> Data {
         self.prompt = prompt
         return try Codec.encode(output)
@@ -133,12 +133,12 @@ private actor SpeakerPromptRunner: StructuredRunner {
     var meeting = speakerFixture()
     meeting.participantContext?[0].aliases = ["Dave Welsh"]
     meeting.speakerAttributions = ["b": SpeakerAttribution(name: "Fiona Gray", method: "manual")]
-    let runner = SpeakerPromptRunner(output: speakerAnalysis(meeting, candidates: []).analysis)
-    _ = try await CodexAnalyzer(runner: runner).analyze(meeting, prompt: "Summarise", folders: [])
+    let runner = SpeakerPromptRunner(output: IdentityResolution())
+    _ = try await SpeakerIdentityService(runner: runner).resolve(meeting)
     let prompt = await runner.prompt
     #expect(prompt.contains("Dave Welsh") && prompt.contains("direct_address_response") && prompt.contains("elimination"))
-    #expect(prompt.contains("Manual passage assignments") && prompt.contains("Fiona Gray"))
-    #expect(prompt.contains("Job title/topic alignment is weak"))
+    #expect(prompt.contains("resolvedName") && prompt.contains("Fiona Gray"))
+    #expect(prompt.contains("job titles"))
 }
 
 @Test func configuredMicrophoneIdentityWorksWithoutSummaryAnalysis() async throws {
@@ -147,10 +147,10 @@ private actor SpeakerPromptRunner: StructuredRunner {
     let source = root.appendingPathComponent("capture")
     try LibraryStore.directory(source)
     try Data(#"{"segments":[{"speaker":"me","start_ms":0,"end_ms":1000,"text":"Hello."}]}"#.utf8).write(to: source.appendingPathComponent("transcript.json"))
-    try Data(#"{"started":"2026-10-28T09:00:00Z"}"#.utf8).write(to: source.appendingPathComponent("meta.json"))
+    try Data(#"{"started":"2026-10-28T09:00:00Z","recording_context":{"routes":[],"microphoneUsage":"personal","microphoneOwnerName":"Preferred Name"}}"#.utf8).write(to: source.appendingPathComponent("meta.json"))
     let store = try LibraryStore(root: root.appendingPathComponent("library"))
     let value = try await store.importAmanu(source, defaultSpeakerName: "Preferred Name")
-    #expect(value.speakerNames["me"] == "Preferred Name" && value.analysis == nil)
+    #expect(value.speakerAttributions?["s1"]?.name == "Preferred Name" && value.speakerAttributions?["s1"]?.method == "source" && value.analysis == nil)
     try await store.setSpeaker("me", name: "Manual Name", meetingID: value.id)
     #expect(try await store.importAmanu(source, defaultSpeakerName: "Changed Default").speakerNames["me"] == "Manual Name")
 }

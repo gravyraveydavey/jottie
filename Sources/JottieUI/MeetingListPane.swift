@@ -8,7 +8,7 @@ import JottieLibrary
     var editFolder: (Folder) -> Void
     @FocusState private var listFocused: Bool
     @FocusState private var searchFocused: Bool
-    private struct DayGroup: Identifiable { var id: Date; var hits: [SearchHit] }
+    private struct DayGroup: Identifiable { var id: Date; var hits: [OverviewHit] }
     private var groups: [DayGroup] {
         var result: [DayGroup] = []
         for hit in model.hits {
@@ -172,7 +172,7 @@ import JottieLibrary
 }
 
 private struct MeetingCard: View {
-    let hit: SearchHit
+    let hit: OverviewHit
     let selected: Bool
     let searching: Bool
     let processingStatus: String?
@@ -189,14 +189,14 @@ private struct MeetingCard: View {
                     }
                     if hit.meeting.starred == true { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(JottieStyle.accent.opacity(0.75)) }
                 }
-                Text(searching ? hit.snippet : hit.meeting.analysis?.analysis.summary ?? hit.meeting.importedSummary ?? hit.snippet)
+                Text(searching ? hit.snippet : hit.meeting.excerpt)
                     .font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted).lineLimit(2).lineSpacing(6)
                 if let processingStatus { Text(processingStatus).font(JottieStyle.font(11)).foregroundStyle(JottieStyle.accent) }
                 HStack(spacing: 6) {
                     Text(hit.meeting.startedAt.formatted(.dateTime.hour().minute()))
                     if let duration = hit.meeting.durationLabel { Text("·"); Text(duration) }
                     Spacer(minLength: 0)
-                    ForEach(Array((hit.meeting.analysis?.analysis.tags ?? []).prefix(2)), id: \.self) { JottieBadge(text: $0, outlined: true) }
+                    ForEach(Array(hit.meeting.tags.prefix(2)), id: \.self) { JottieBadge(text: $0, outlined: true) }
                 }.font(JottieStyle.font(11)).foregroundStyle(JottieStyle.muted)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 .foregroundStyle(selected ? JottieStyle.selectedText : JottieStyle.foreground)

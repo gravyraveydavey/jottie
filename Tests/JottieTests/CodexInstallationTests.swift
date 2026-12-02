@@ -146,7 +146,7 @@ private struct SettingsAnalyzer: MeetingAnalyzer {
     let meeting = Meeting(sourceID: "synthetic-settings", title: "Test", segments: [Segment(id: "s1", speaker: "me", text: "The plan was approved.")])
     try await store.save(meeting)
     let account = MicrosoftAccount(), publisher = try GraphPublisher(tokens: account, root: root)
-    let coordinator = try KnowledgeCoordinator(store: store, analyzer: SettingsAnalyzer())
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: SettingsAnalyzer(), identityRunner: EmptyIdentityRunner())
     let model = LibraryViewModel(store: store, coordinator: coordinator, account: account, publisher: publisher)
     await model.openSettings()
     #expect(!model.settings.analysisEnabled)

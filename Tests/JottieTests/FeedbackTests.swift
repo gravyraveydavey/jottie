@@ -111,6 +111,41 @@ private actor FeedbackRunner: StructuredRunner {
     #expect(await runner.prompts.first?.contains("Project delivery") == true)
 }
 
+@Test func folderContextPrunesExpiredWorkAndDoesNotReplayPrunedMeetings() async throws {
+    let folder = Folder(name: "Launch")
+    func summary(_ index: Int) -> MeetingSummary {
+        var meeting = Meeting(sourceID: "synthetic-context-\(index)", title: "Update \(index)", startedAt: Date(timeIntervalSince1970: Double(index)),
+            segments: [Segment(id: "s1", speaker: "voice", text: "The project has moved on.")])
+        meeting.analysis = AnalysisRevision(transcriptRevision: meeting.transcriptRevision, promptRevision: "test",
+            analysis: Analysis(title: meeting.title, summary: "The project has moved on.", summaryEvidence: [Evidence(segmentID: "s1", quote: "The project has moved on.")]))
+        return MeetingSummary(meeting)!
+    }
+    let first = summary(1), second = summary(2), third = summary(3)
+    func response(_ input: MeetingSummary, action: Bool = false) throws -> Data {
+        let source = ContextSource(meetingID: input.id, revision: input.analysis.id, segmentID: "s1")
+        let result = FolderContext(folderID: folder.id, inputRevision: "", overview: "Current project position \(input.title)",
+            actions: action ? [ContextEntry(id: "expired", text: "Old planning task", status: "committed", sources: [source])] : [], sources: [source])
+        return try Codec.encode(result)
+    }
+    let runner = FeedbackRunner([try response(first, action: true), try response(second), try response(third)])
+    let service = CodexFolderContext(runner: runner)
+    let old = try await service.update(folder: folder, summaries: [first], previous: nil)
+    let current = try await service.update(folder: folder, summaries: [first, second], previous: old)
+    #expect(current.actions.isEmpty)
+    #expect(!current.sources.contains { $0.meetingID == first.id })
+    #expect(!current.markdown.contains("Old planning task"))
+    #expect(!current.markdown.contains("#s1"))
+    let unchanged = try await service.update(folder: folder, summaries: [first, second], previous: current)
+    #expect(unchanged == current)
+    let updated = try await service.update(folder: folder, summaries: [first, second, third], previous: unchanged)
+    #expect(updated.actions.isEmpty && updated.processedRevisions?.count == 3)
+    let prompts = await runner.prompts
+    #expect(prompts.count == 3)
+    #expect(prompts[1].contains("Old planning task"))
+    #expect(!prompts[2].contains("Old planning task"))
+    #expect(prompts[2].contains("without speaker quotes"))
+}
+
 @Test func existingOverlimitTagsReceiveALocalRevisionWithoutLosingHistory() async throws {
     let root = try feedbackDirectory()
     defer { try? FileManager.default.removeItem(at: root) }

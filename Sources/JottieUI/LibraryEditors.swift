@@ -36,6 +36,10 @@ import JottieKnowledge
                     default: general
                     }
                 }.task { await model.loadDirectoryPeople(); model.captureSettings?.refresh() }
+                if model.advancedSettings {
+                    Button("Export performance diagnostics…") { model.exportPerformanceDiagnostics() }
+                        .help("Export bounded local timings and counts. Meeting content and identities are excluded.")
+                }
                 JottieRule()
                 HStack(spacing: 12) {
                     Button {
@@ -106,6 +110,11 @@ import JottieKnowledge
             JottieSection(title: "Appearance") {
                 Picker("Theme", selection: $model.appearance) { Text("System").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark") }.frame(maxWidth: 300)
             }
+            JottieSection(title: "Your name") {
+                TextField("Your name", text: $model.settings.microphoneOwnerName).textFieldStyle(JottieInputStyle())
+                    .onChange(of: model.settings.microphoneOwnerName) { model.settings.microphoneNameMigrated = true }
+                description("Used for recordings you confirm use a personal microphone. Set microphone use under Recording → Capture; this name alone does not identify shared-room speech or enroll your voice.")
+            }
             if let controller = model.captureSettings {
                 CaptureSettingsPane(controller: controller, people: model.directoryPeople, area: .general, advanced: model.advancedSettings)
             }
@@ -114,7 +123,9 @@ import JottieKnowledge
     private var automation: some View {
         VStack(alignment: .leading, spacing: 24) {
             JottieSection(title: "Codex summaries and organisation") {
-                Toggle("Automatically analyse meetings with my signed-in Codex CLI", isOn: $model.settings.analysisEnabled).toggleStyle(.switch)
+                Toggle("Prepare and summarise meetings with my signed-in Codex CLI", isOn: $model.settings.analysisEnabled).toggleStyle(.switch)
+                Text("For new Parakeet recordings, Codex edits the transcript and reconciles speakers, then writes a summary from the edited transcript. You can view the original in Transcript.")
+                    .font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)
                 description("Transcription stays on this Mac. Codex receives meeting text using your subscription; usage limits apply. There is no API fallback.")
                 HStack(alignment: .top, spacing: 24) {
                     field("Model") {
@@ -137,7 +148,7 @@ import JottieKnowledge
                     }
                 }
                 description("The same choices apply to meeting summaries, tags, folder context and connection tests. Model access depends on your account.")
-                if model.advancedSettings { Stepper("Folder context check: \(model.settings.refreshMinutes) minutes", value: $model.settings.refreshMinutes, in: 1...10080) }
+                if model.advancedSettings { Stepper("Folder context check: \(model.settings.refreshMinutes) minutes", value: $model.settings.refreshMinutes, in: 180...10080, step: 60) }
                 HStack {
                     Button("Update summaries") { Task { await model.updateSummaries() } }
                         .disabled(model.settingsDirty || model.working)
@@ -178,6 +189,18 @@ import JottieKnowledge
     private var recording: some View {
         VStack(alignment: .leading, spacing: 24) {
             subsections(["Capture", "Transcription", "Voice learning", "Models"], selection: $model.recordingSettingsSection)
+            if model.recordingSettingsSection == "Capture" {
+                JottieSection(title: "Meeting setup") {
+                    Picker("Who uses your microphone?", selection: $model.settings.microphoneUsage) {
+                        ForEach(MicrophoneUsage.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    if model.settings.microphoneUsage == .personal {
+                        TextField("Your name", text: $model.settings.microphoneOwnerName).textFieldStyle(JottieInputStyle())
+                    .onChange(of: model.settings.microphoneOwnerName) { model.settings.microphoneNameMigrated = true }
+                    }
+                    description("A personal microphone identifies your local speech independently of voice matching. Shared or varying setups keep speakers unresolved until evidence supports a name. You can override this for each recording in Recording context. This does not enroll a voiceprint.")
+                }
+            }
             if model.recordingSettingsSection == "Voice learning" { voiceLearning }
             else if let controller = model.captureSettings {
                 if model.recordingSettingsSection == "Capture" {

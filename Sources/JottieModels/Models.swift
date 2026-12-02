@@ -168,6 +168,8 @@ public struct Meeting: Codable, Sendable, Equatable, Identifiable {
     public var cleanupOriginalSegments: [Segment]?
     public var cleanupPreferences: TranscriptCleanupPreferences?
     public var transcriptSourceSegmentIDs: [String: [String]]?
+    public var preparation: PreparationState?
+    public var identityResolution: IdentityResolution?
     public init(id: UUID = UUID(), sourceID: String, title: String, startedAt: Date = Date(),
                 segments: [Segment], participants: [String] = [], speakerNames: [String: String] = [:]) {
         self.id = id; self.sourceID = sourceID; self.title = title; self.startedAt = startedAt
@@ -258,6 +260,8 @@ public struct FolderContext: Codable, Sendable, Equatable {
     public var folderID: UUID
     public var inputRevision: String
     public var configurationRevision: String?
+    /// Inputs already considered, including meetings whose details were deliberately pruned.
+    public var processedRevisions: [String]?
     public var generatedAt: Date
     public var overview: String
     public var decisions: [ContextEntry]
@@ -274,13 +278,13 @@ public struct FolderContext: Codable, Sendable, Equatable {
     }
     public var markdown: String {
         var result = "# Current context\n\n\(overview)\n"
-        for (title, items) in [("Decision log", decisions), ("Open actions", actions.filter { $0.status != "completed" }),
+        for (title, items) in [("Decisions", decisions), ("Next steps", actions.filter { $0.status != "completed" }),
                                ("Open questions", questions.filter { $0.status != "resolved" }), ("Recent changes", recentChanges)] {
-            result += "\n## \(title)\n\n" + (items.isEmpty ? "None recorded." : items.map {
+            guard !items.isEmpty else { continue }
+            result += "\n## \(title)\n\n" + items.map {
                 "- [\($0.status)] \($0.text)" + ($0.owner.map { " — \($0)" } ?? "")
                 + ($0.dueDate.map { " (due: \($0))" } ?? "")
-                + " [\($0.sources.map { "\($0.meetingID.uuidString)#\($0.segmentID)" }.joined(separator: ", "))]"
-            }.joined(separator: "\n")) + "\n"
+            }.joined(separator: "\n") + "\n"
         }
         return result
     }
@@ -292,16 +296,19 @@ public enum Prompts {
     practical next steps and caveats. Scale the detail to the substance of the meeting; do not omit
     distinct material outcomes just to meet a word count. Drop repetition, greetings and routine chatter.
     Include topics, decisions, actions, follow-up questions and descriptive tags. Choose one primary tag
-    suitable for filing into an existing folder name or alias. Use exact evidence quotes and segment IDs.
+    suitable for filing into an existing folder name or alias. Cite supporting transcript segment IDs.
     Distinguish proposals from approval, requests from commitments, and discussion from completion.
     Unknown owners and deadlines are null. Calendar participants are invitees, not verified speakers.
     """
     public static let folderContext = """
-    Write a concise, outcome-focused overview of this folder using its meeting summaries.
-    Lead with the current position, durable objectives, material changes and caveats.
-    Maintain decisions, open actions and follow-up questions. Distinguish proposals from
-    commitments and completed work. Preserve unresolved contradictions as open questions.
-    Scale detail to the evidence and avoid repeating the same point across meetings.
+    Rewrite the previous context snapshot using newly added meeting summaries into one legible,
+    consolidated account of this topic or project. Lead with the current position, durable objectives,
+    conclusions, material decisions and caveats. Exercise editorial judgement about what still matters.
+    Merge repetition; remove completed, superseded, stale or low-value details. Old actions and updates
+    may expire from the context without being declared completed. Keep only material next steps and
+    unresolved questions that affect the current position. Do not build an accumulating to-do list or
+    meeting-by-meeting log. Distinguish proposals from commitments and discussion from completion.
+    Write neutral project prose, without speaker quotes, speech attribution or acoustic speaker labels.
     """
 }
 
@@ -309,7 +316,7 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
     public var schemaVersion = 2
     public var summaryPrompt = Prompts.summary
     public var folderContextPrompt = Prompts.folderContext
-    public var refreshMinutes = 60
+    public var refreshMinutes = 180
     public var analysisEnabled = false
     public var codexPath = ""
     public var codexModel = ""
@@ -318,6 +325,9 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
     public var bambooCompany = ""
     public var bambooEnabled = false
     public var voiceLearningEnabled = false
+    public var microphoneUsage = MicrophoneUsage.varies
+    public var microphoneOwnerName = ""
+    public var microphoneNameMigrated = false
     public var voiceAutoAssign = false
     public var voiceLearningGeneration = ""
     public var voiceTuning = VoiceTuning()
@@ -327,11 +337,11 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
     public var googleMeetAnnouncement = GoogleMeetAnnouncementSettings()
     public init() {}
     public static let efforts = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
-    public var analysisRevision: String { Codec.hash(summaryPrompt + "\n" + codexModel + "\n" + codexEffort + "\ntag-policy-v1\nspeaker-reconciliation-v3-voice") }
-    public var contextRevision: String { Codec.hash(folderContextPrompt + "\n" + codexModel + "\n" + codexEffort + "\nsummary-only-v2") }
+    public var analysisRevision: String { Codec.hash(summaryPrompt + "\n" + codexModel + "\n" + codexEffort + "\ntag-policy-v1\nprepared-summary-v2") }
+    public var contextRevision: String { Codec.hash(folderContextPrompt + "\n" + codexModel + "\n" + codexEffort + "\nconsolidated-context-v3") }
     enum CodingKeys: String, CodingKey {
         case schemaVersion, summaryPrompt, folderContextPrompt, refreshMinutes, analysisEnabled, codexPath,
-             codexModel, codexEffort, selectedCalendarIDs, microsoftClientID, microsoftTenantID, teamsAnnouncement, googleMeetAnnouncement, bambooCompany, bambooEnabled, voiceLearningEnabled, voiceAutoAssign, voiceLearningGeneration, voiceTuning
+             codexModel, codexEffort, selectedCalendarIDs, microsoftClientID, microsoftTenantID, teamsAnnouncement, googleMeetAnnouncement, bambooCompany, bambooEnabled, voiceLearningEnabled, voiceAutoAssign, voiceLearningGeneration, voiceTuning, microphoneUsage, microphoneOwnerName, microphoneNameMigrated
     }
     public init(from decoder: Decoder) throws {
         self.init()
@@ -340,7 +350,7 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
         guard (1...2).contains(version) else { throw JottieError.invalid("Unsupported library settings version.") }
         summaryPrompt = try values.decodeIfPresent(String.self, forKey: .summaryPrompt) ?? summaryPrompt
         folderContextPrompt = try values.decodeIfPresent(String.self, forKey: .folderContextPrompt) ?? folderContextPrompt
-        refreshMinutes = try values.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? refreshMinutes
+        refreshMinutes = max(180, try values.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? refreshMinutes)
         analysisEnabled = try values.decodeIfPresent(Bool.self, forKey: .analysisEnabled) ?? analysisEnabled
         codexPath = try values.decodeIfPresent(String.self, forKey: .codexPath) ?? codexPath
         codexModel = try values.decodeIfPresent(String.self, forKey: .codexModel) ?? codexModel
@@ -349,6 +359,9 @@ public struct LibrarySettings: Codable, Sendable, Equatable {
         bambooCompany = try values.decodeIfPresent(String.self, forKey: .bambooCompany) ?? ""
         bambooEnabled = try values.decodeIfPresent(Bool.self, forKey: .bambooEnabled) ?? false
         voiceLearningEnabled = try values.decodeIfPresent(Bool.self, forKey: .voiceLearningEnabled) ?? false
+        microphoneUsage = try values.decodeIfPresent(MicrophoneUsage.self, forKey: .microphoneUsage) ?? .varies
+        microphoneOwnerName = try values.decodeIfPresent(String.self, forKey: .microphoneOwnerName) ?? ""
+        microphoneNameMigrated = try values.decodeIfPresent(Bool.self, forKey: .microphoneNameMigrated) ?? false
         voiceAutoAssign = try values.decodeIfPresent(Bool.self, forKey: .voiceAutoAssign) ?? false
         voiceLearningGeneration = try values.decodeIfPresent(String.self, forKey: .voiceLearningGeneration) ?? ""
         voiceTuning = try values.decodeIfPresent(VoiceTuning.self, forKey: .voiceTuning) ?? VoiceTuning()
@@ -387,6 +400,7 @@ public struct SearchQuery: Sendable {
     public var after: Date?
     public var before: Date?
     public var offset = 0
+    public var cursor: SearchCursor?
     public var limit = 50
     public init() {}
 }

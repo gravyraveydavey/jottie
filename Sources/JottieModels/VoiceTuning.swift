@@ -36,7 +36,7 @@ public struct VoiceTuning: Codable, Sendable, Equatable {
 }
 
 /// Local replay diagnostics contain scores and counts, never vectors or voice samples.
-public struct VoiceDiagnostic: Sendable, Identifiable {
+public struct VoiceDiagnostic: Sendable, Identifiable, Equatable {
     public var id: String { speaker }
     public var speaker: String
     public var storedWindows: Int

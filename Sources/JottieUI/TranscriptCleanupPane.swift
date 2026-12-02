@@ -97,6 +97,8 @@ import JottieLibrary
     let meeting: Meeting
     @Environment(\.dismiss) private var dismiss
     @ViewState private var playback = "detected"
+    @ViewState private var microphoneUsage = "captured"
+    @ViewState private var microphoneOwner = ""
     @ViewState private var note = ""
     @ViewState private var error: String?
     @ViewState private var saving = false
@@ -110,6 +112,13 @@ import JottieLibrary
                 Text("Speakers").tag("speakers")
                 Text("Headphones").tag("headphones")
                 Text("Unknown").tag("unknown")
+            }
+            Picker("Microphone use", selection: $microphoneUsage) {
+                Text("Use captured setup").tag("captured")
+                ForEach(MicrophoneUsage.allCases, id: \.self) { Text($0.label).tag($0.rawValue) }
+            }
+            if microphoneUsage == MicrophoneUsage.personal.rawValue {
+                TextField("Microphone owner", text: $microphoneOwner).textFieldStyle(JottieInputStyle())
             }
             TextField("Additional context, e.g. external USB microphone", text: $note, axis: .vertical).lineLimit(3...5)
             ScrollView {
@@ -134,13 +143,18 @@ import JottieLibrary
                     saving = true
                     Task {
                         defer { saving = false }
-                        do { try await model.updateRecordingContext(meeting, playback: playback == "detected" ? nil : playback, note: note); dismiss() }
+                        do { try await model.updateRecordingContext(meeting, playback: playback == "detected" ? nil : playback, note: note,
+                            microphoneUsage: MicrophoneUsage(rawValue: microphoneUsage), microphoneOwner: microphoneUsage == "captured" ? nil : microphoneOwner); dismiss() }
                         catch { self.error = error.localizedDescription }
                     }
                 }.disabled(saving || note.count > 4000).keyboardShortcut(.defaultAction)
             }
         }.padding(24).frame(width: 560)
-        .onAppear { playback = meeting.recordingContext?.playbackOverride ?? "detected"; note = meeting.recordingContext?.userNote ?? "" }
+        .onAppear {
+            playback = meeting.recordingContext?.playbackOverride ?? "detected"; note = meeting.recordingContext?.userNote ?? ""
+            microphoneUsage = meeting.recordingContext?.microphoneUsageOverride?.rawValue ?? "captured"
+            microphoneOwner = meeting.recordingContext?.microphoneOwnerOverride ?? meeting.recordingContext?.microphoneOwnerName ?? model.savedSettings.microphoneOwnerName
+        }
     }
 }
 

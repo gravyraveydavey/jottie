@@ -237,7 +237,7 @@ private actor CleanedAnalyzer: MeetingAnalyzer {
     let revision = cleanupRevision(meeting)
     try await store.saveCleanupDraft(revision, meetingID: meeting.id)
     try await store.applyCleanup(meetingID: meeting.id, draftID: revision.id, changeIDs: ["local", "echo"], speakerIDs: [])
-    let analyzer = CleanedAnalyzer(), coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer)
+    let analyzer = CleanedAnalyzer(), coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, identityRunner: EmptyIdentityRunner())
     await coordinator.run()
     #expect(await analyzer.seen == nil)
     try await coordinator.regenerate(meeting.id)
@@ -373,4 +373,40 @@ func exportSyntheticCleanupReviewFixture() async throws {
     #expect(!metadata.contains("speakerSuggestions") && !metadata.contains("cleanupOriginalSegments"))
     #expect(metadata.contains("cleanupProvenance") && metadata.contains(meeting.transcriptRevision))
     #expect(metadata.contains("launch plan on Friday"))
+}
+
+@Test func duplicateValidationUsesTheWholePreparedRetainedRange() async throws {
+    var meeting = Meeting(sourceID: "merged-range", title: "Synthetic", segments: [
+        Segment(id: "a", speaker: "them 1", startMS: 0, endMS: 1000, text: "After further discussion"),
+        Segment(id: "b", speaker: "them 1", startMS: 1000, endMS: 4000, text: "we approved the complete delivery plan."),
+        Segment(id: "copy", speaker: "me 1", startMS: 3500, endMS: 4500, text: "we approved the complete delivery plan.")])
+    meeting.speakerNames = ["them 1": "Sam Example"]
+    let runner = CleanupRunner(TranscriptCleanupResult(changes: [TranscriptTextChange(segmentID: "copy",
+        originalText: meeting.segments[2].text, replacementText: "", kind: "duplicate", duplicateOf: "a", reason: "Exact nearby copy.")]))
+    let proposed = try await TranscriptCleanupService(runner: runner).propose(for: meeting, model: "synthetic", effort: "low")
+    let projected = try proposed.result.projectedSegments(against: meeting, selecting: Set(proposed.result.changes.map(\.id)))
+    #expect(projected.count == 1 && projected[0].endMS == 4000)
+    #expect(projected[0].text == "After further discussion we approved the complete delivery plan.")
+    #expect(await runner.prompts.count == 1)
+}
+
+@Test func contradictoryWordingReferenceGetsOnlyOneRepairAndHasATypedSchema() async throws {
+    let meeting = cleanupFixture()
+    let runner = CleanupRunner(TranscriptCleanupResult(changes: [TranscriptTextChange(segmentID: "local",
+        originalText: meeting.segments[2].text, replacementText: "I will check the launch plan on Friday.",
+        duplicateOf: "intro", reason: "Contradictory wording operation.")]))
+    do {
+        _ = try await TranscriptCleanupService(runner: runner).propose(for: meeting, model: "synthetic", effort: "low")
+        Issue.record("A wording operation cannot refer to a duplicate target")
+    } catch JottieError.invalid(let code) { #expect(code == "cleanup_wording_has_duplicate_reference") }
+    #expect(await runner.prompts.count == 2)
+    let root = try #require(try JSONSerialization.jsonObject(with: TranscriptCleanupService.schema) as? [String: Any])
+    let properties = try #require(root["properties"] as? [String: Any])
+    let changes = try #require(properties["changes"] as? [String: Any])
+    let items = try #require(changes["items"] as? [String: Any])
+    let variants = try #require(items["anyOf"] as? [[String: Any]])
+    let wording = try #require(variants.first?["properties"] as? [String: Any])
+    #expect((wording["duplicateOf"] as? [String: String])?["type"] == "null")
+    let deletion = try #require(variants.last?["properties"] as? [String: Any])
+    #expect((deletion["replacementText"] as? [String: Any])?["enum"] as? [String] == [""])
 }

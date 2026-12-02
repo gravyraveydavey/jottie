@@ -5,7 +5,10 @@ import JottieModels
 /// Durable cache, deliberately separate from the disposable search projection.
 public actor PeopleDirectory {
     private let database: DatabaseQueue
-    public init(root: URL) throws {
+    private let diagnostics: PerformanceDiagnostics
+    public init(root: URL, diagnostics: PerformanceDiagnostics = .shared) throws {
+        self.diagnostics = diagnostics
+        let span = diagnostics.begin(.directoryOpen); defer { diagnostics.end(span) }
         try LibraryStore.directory(root)
         var configuration = Configuration()
         // Settings and background refreshes use independent connections.
@@ -37,11 +40,15 @@ public actor PeopleDirectory {
     }
     public func clear() throws { try database.write { try $0.execute(sql: "DELETE FROM directory; DELETE FROM directory_sync; DELETE FROM directory_aliases") } }
     public func snapshot(company: String) throws -> (people: [DirectoryPerson], syncedAt: Date?) {
-        try database.read { db in
+        let span = diagnostics.begin(.directorySnapshot); defer { diagnostics.end(span) }
+        return try database.read { db in
+            let aliasRows = try Row.fetchAll(db, sql: "SELECT id,alias FROM directory_aliases WHERE company=? ORDER BY alias", arguments: [company])
+            var byID: [String: [String]] = [:]
+            for row in aliasRows { byID[row["id"], default: []].append(row["alias"]) }
             let people = try Row.fetchAll(db, sql: "SELECT * FROM directory WHERE company=? ORDER BY name,id", arguments: [company]).map {
                 row -> DirectoryPerson in
                 let id: String = row["id"]
-                let aliases = try String.fetchAll(db, sql: "SELECT alias FROM directory_aliases WHERE company=? AND id=? ORDER BY alias", arguments: [company, id])
+                let aliases = byID[id] ?? []
                 return DirectoryPerson(id: id, name: row["name"], workEmail: row["email"], jobTitle: row["title"], aliases: aliases.isEmpty ? nil : aliases)
             }
             let timestamp = try Double.fetchOne(db, sql: "SELECT synced FROM directory_sync WHERE company=?", arguments: [company])
@@ -68,19 +75,58 @@ public actor PeopleDirectory {
         if value.hasPrefix("mailto:") { value.removeFirst(7) }
         return value.replacingOccurrences(of: ">", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    public static func match(_ invitees: [String], people: [DirectoryPerson], company: String, syncedAt: Date) -> [ParticipantIdentity] {
-        invitees.compactMap { invitee -> ParticipantIdentity? in
-            let value = invitee.trimmingCharacters(in: .whitespacesAndNewlines)
-            let email: String? = value.contains("@") ? Self.email(value.split(separator: "<").last.map(String.init) ?? value) : nil
-            let name = value.split(separator: "<").first.map(String.init) ?? value
-            // An email present on an invite is authoritative for matching; never fall back to a conflicting name.
-            let matches = people.filter { person in
-                if let email { return person.workEmail.map(Self.email) == email }
-                return NameAliases.all(name: person.name, aliases: person.aliases).contains { NameAliases.normalise($0) == NameAliases.normalise(name) }
+    public struct Lookup: Sendable {
+        private var emails: [String: [DirectoryPerson]] = [:]
+        private var names: [String: [DirectoryPerson]] = [:]
+        public init(_ people: [DirectoryPerson]) {
+            for person in people {
+                if let email = person.workEmail { emails[PeopleDirectory.email(email), default: []].append(person) }
+                for name in Set(NameAliases.all(name: person.name, aliases: person.aliases).map(NameAliases.normalise)) {
+                    names[name, default: []].append(person)
+                }
             }
-            guard matches.count == 1, let person = matches.first else { return nil }
-            return ParticipantIdentity(invitee: invitee, employeeID: person.id, name: person.name, workEmail: person.workEmail,
-                jobTitle: person.jobTitle, company: company, matchedBy: email != nil ? "email" : (NameAliases.normalise(person.name) == NameAliases.normalise(name) ? "unique-name" : "unique-alias"), syncedAt: syncedAt, aliases: NameAliases.all(name: person.name, aliases: person.aliases))
         }
+        public func match(_ invitees: [String], company: String, syncedAt: Date) -> [ParticipantIdentity] {
+            invitees.compactMap { invitee in
+                let value = invitee.trimmingCharacters(in: .whitespacesAndNewlines)
+                let email = value.contains("@") ? PeopleDirectory.email(value.split(separator: "<").last.map(String.init) ?? value) : nil
+                let name = value.split(separator: "<").first.map(String.init) ?? value
+                let matches = email.map { emails[$0] ?? [] } ?? names[NameAliases.normalise(name)] ?? []
+                guard matches.count == 1, let person = matches.first else { return nil }
+                return ParticipantIdentity(invitee: invitee, employeeID: person.id, name: person.name, workEmail: person.workEmail,
+                    jobTitle: person.jobTitle, company: company,
+                    matchedBy: email != nil ? "email" : (NameAliases.normalise(person.name) == NameAliases.normalise(name) ? "unique-name" : "unique-alias"),
+                    syncedAt: syncedAt, aliases: NameAliases.all(name: person.name, aliases: person.aliases))
+            }
+        }
+    }
+    public static func match(_ invitees: [String], people: [DirectoryPerson], company: String, syncedAt: Date) -> [ParticipantIdentity] {
+        Lookup(people).match(invitees, company: company, syncedAt: syncedAt)
+    }
+}
+
+/// Opening happens on this actor, never synchronously on the main actor.
+private actor DirectoryConnections {
+    static let shared = DirectoryConnections()
+    private final class WeakConnection {
+        weak var value: PeopleDirectory?
+        init(_ value: PeopleDirectory) { self.value = value }
+    }
+    private var connections: [URL: WeakConnection] = [:]
+    func connection(root: URL, diagnostics: PerformanceDiagnostics) throws -> PeopleDirectory {
+        let key = root.standardizedFileURL.resolvingSymlinksInPath()
+        if let value = connections[key]?.value { return value }
+        let value = try PeopleDirectory(root: key, diagnostics: diagnostics)
+        connections = connections.filter { $0.value.value != nil }
+        connections[key] = WeakConnection(value)
+        return value
+    }
+}
+extension LibraryStore {
+    public func peopleDirectory() async throws -> PeopleDirectory {
+        if let directoryConnection { return directoryConnection }
+        let connection = try await DirectoryConnections.shared.connection(root: root, diagnostics: diagnostics)
+        directoryConnection = connection
+        return connection
     }
 }

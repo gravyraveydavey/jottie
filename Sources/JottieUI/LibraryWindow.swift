@@ -256,6 +256,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     @ViewBuilder private var detail: some View {
         if let meeting = model.selectedMeeting { MeetingDetailPane(model: model, meeting: meeting).id(meeting.id) }
+        else if model.loadingDetail { ProgressView("Loading meeting…") }
         else if let folder = model.selectedFolder { FolderDetailPane(folder: folder, model: model) }
         else { JottieEmpty(title: "Your meetings, connected", message: "Choose a meeting, import transcript folders, or start a recording.") }
     }

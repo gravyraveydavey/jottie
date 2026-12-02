@@ -29,7 +29,7 @@ public struct SpeakerAttribution: Codable, Sendable, Equatable {
     public var name: String
     public var jobTitle: String?
     public var employeeID: String?
-    public var method: String // manual, analysis or voice
+    public var method: String // manual, source, voice, identity (legacy: analysis)
     public var voiceMatch: VoiceMatch?
     public var confidence: Double?
     public var basis: [String]
@@ -76,7 +76,7 @@ public extension Meeting {
             var names: [String: String]; var roles: [String: String]; var assignments: [String: Identity]
             var calendar: CalendarEventContext?; var participants: [String]; var people: [Person]
         }
-        let manual = (speakerAttributions ?? [:]).filter { $0.value.method == "manual" || $0.value.method == "voice" }
+        let manual = (speakerAttributions ?? [:]).filter { ["manual", "voice", "source", "identity"].contains($0.value.method) }
             .mapValues { Identity(name: $0.name, jobTitle: $0.jobTitle, employeeID: $0.employeeID) }
         let people = (participantContext ?? []).sorted {
             ($0.company, $0.employeeID, $0.invitee) < ($1.company, $1.employeeID, $1.invitee)
@@ -84,7 +84,7 @@ public extension Meeting {
             name: $0.name, jobTitle: $0.jobTitle, email: $0.workEmail, aliases: ($0.aliases ?? []).sorted()) }
         let inputs = Inputs(names: speakerNames, roles: speakerRoles ?? [:], assignments: manual,
             calendar: calendarContext, participants: participants.sorted(), people: people)
-        return Codec.hash((try? Codec.encode(inputs)) ?? Data())
+        return Codec.hash(((try? Codec.encode(inputs)) ?? Data()) + ((try? Codec.encode(recordingContext)) ?? Data()))
     }
     var summaryNeedsIdentityRefresh: Bool {
         guard analysis != nil || importedSummary != nil, let basis = sourceMetadata?["summaryIdentityRevision"] else { return false }
@@ -109,7 +109,8 @@ public extension Meeting {
     var directoryIdentityCandidates: [String] {
         var seen = Set<String>()
         let labels = Array(Set((cleanupOriginalSegments ?? []).map(\.speaker) + segments.map(\.speaker))).sorted().filter(hasNamedSourceLabel)
-        return (participants + labels + speakerNames.values.sorted()).filter {
+        let confirmed = Set((speakerAttributions ?? [:]).values.filter { ["manual", "source"].contains($0.method) }.map(\.name)).sorted()
+        return (participants + labels + speakerNames.values.sorted() + confirmed).filter {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted
         }
     }
@@ -193,9 +194,9 @@ public extension Meeting {
                 if let attribution {
                     let evidence = attribution.evidence.filter { !rows[index].evidence.contains($0) }
                     rows[index].evidence.append(contentsOf: evidence)
-                    let source = attribution.method == "manual" ? "User assignment" : attribution.method == "transcript" ? "Transcript label" : attribution.method == "voice" ? "Voice match" : "AI inference"
+                    let source = attribution.method == "manual" ? "User assignment" : attribution.method == "transcript" ? "Transcript label" : attribution.method == "voice" ? "Voice match" : attribution.method == "source" ? "Confirmed microphone setup" : "AI inference"
                     if !rows[index].sources.contains(source) { rows[index].sources.append(source) }
-                    rows[index].inferred = rows[index].inferred || attribution.method == "analysis"
+                    rows[index].inferred = rows[index].inferred || ["analysis", "identity"].contains(attribution.method)
                 }
                 continue
             }
@@ -203,13 +204,13 @@ public extension Meeting {
             if let attribution {
                 if person.map({ participants.contains($0.invitee) }) == true || participants.contains(where: { NameAliases.mentions(name, in: $0) }) { sources.append("Meeting invite") }
                 if person != nil { sources.append("BambooHR") }
-                sources.append(attribution.method == "manual" ? "User assignment" : attribution.method == "transcript" ? "Transcript label" : attribution.method == "voice" ? "Voice match" : "AI inference")
+                sources.append(attribution.method == "manual" ? "User assignment" : attribution.method == "transcript" ? "Transcript label" : attribution.method == "voice" ? "Voice match" : attribution.method == "source" ? "Confirmed microphone setup" : "AI inference")
                 if mentioned(match.map { aliases[$0] } ?? [NameAliases.normalise(name)]) { sources.append("Name mentioned") }
             }
             rowIndex[key] = rows.count
             rows.append(ReconciledSpeaker(id: key, label: segment.speaker, name: name,
                 jobTitle: role, employeeID: attribution?.employeeID ?? person?.employeeID,
-                segmentIDs: [segment.id], sources: sources, evidence: attribution?.evidence ?? [], inferred: attribution?.method == "analysis"))
+                segmentIDs: [segment.id], sources: sources, evidence: attribution?.evidence ?? [], inferred: ["analysis", "identity"].contains(attribution?.method ?? "")))
         }
         return rows
     }
@@ -220,7 +221,7 @@ public enum SpeakerReconciliation {
     public static func applying(_ revision: AnalysisRevision, to meeting: Meeting) -> Meeting {
         var result = meeting
         // User corrections survive regeneration; previous AI assignments are replaced, not accumulated.
-        var assignments = (meeting.speakerAttributions ?? [:]).filter { $0.value.method == "manual" || $0.value.method == "voice" }
+        var assignments = (meeting.speakerAttributions ?? [:]).filter { ["manual", "voice", "source", "identity"].contains($0.value.method) }
         var seenPeople = Set<String>()
         let people = (meeting.participantContext ?? []).filter { seenPeople.insert($0.company + ":" + $0.employeeID).inserted }
         let segments = Dictionary(uniqueKeysWithValues: meeting.segments.map { ($0.id, $0) })

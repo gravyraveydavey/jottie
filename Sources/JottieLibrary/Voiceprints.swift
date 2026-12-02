@@ -12,24 +12,43 @@ extension LibraryStore {
         }
     }
 
-    public func eraseVoiceprints() throws {
+    public func eraseVoiceprints() async throws {
         var settings = try settings()
         settings.voiceLearningEnabled = false; settings.voiceAutoAssign = false; settings.voiceLearningGeneration = UUID().uuidString
         try saveSettings(settings)
         try locked { try VoiceEvidenceStorage(root: root, testKey: voiceStorageKey).erase() }
-        _ = try applyVoiceMatches(people: [], configuration: try self.settings())
+        _ = try await applyVoiceMatches(people: [], configuration: try self.settings())
+        voiceRefreshRevision = nil; voiceRefreshReport = nil
     }
 
     /// Rebuild profiles from durable evidence + current explicit corrections. No automatic self-enrollment.
     /// Recomputing makes retraction, restart and interrupted batches idempotent, without a second identity authority.
-    @discardableResult public func refreshVoiceMatches() async throws -> VoiceprintReport {
+    @discardableResult public func refreshVoiceMatches(force: Bool = false) async throws -> VoiceprintReport {
         let configuration = try settings()
         var people: [DirectoryPerson] = []
         if configuration.voiceLearningEnabled && configuration.bambooEnabled {
-            people = try await PeopleDirectory(root: root).snapshot(company: configuration.bambooCompany).people
+            people = try await peopleDirectory().snapshot(company: configuration.bambooCompany).people
         }
-        return try applyVoiceMatches(people: people, configuration: configuration)
+        let revision = try voiceInputFingerprint(configuration: configuration, people: people)
+        if !force, revision == voiceRefreshRevision, var report = voiceRefreshReport {
+            diagnostics.measure(.voiceCacheHit) { }
+            report.changedMeetings = 0
+            return report
+        }
+        let span = diagnostics.begin(.voiceReevaluation); defer { diagnostics.end(span) }
+        let report = try await applyVoiceMatches(people: people, configuration: configuration)
+        voiceRefreshRevision = revision; voiceRefreshReport = report
+        return report
     }
+
+    private func voiceInputFingerprint(configuration: LibrarySettings, people: [DirectoryPerson]) throws -> String {
+        let inputs = try overviews().map { "\($0.id):\($0.voiceInputRevision)" }.sorted()
+        let evidence = root.appendingPathComponent("Voiceprints")
+        let paths = (try? FileManager.default.contentsOfDirectory(at: evidence, includingPropertiesForKeys: nil)) ?? []
+        let stamps = paths.sorted { $0.path < $1.path }.map { $0.lastPathComponent + ":" + Self.fileStamp($0) }
+        return Codec.hash(try Codec.encode(configuration) + Codec.encode(people) + Data((inputs + stamps).joined(separator: "\n").utf8))
+    }
+    public func cachedVoiceReport() -> VoiceprintReport? { voiceRefreshReport }
 
     private struct Enrollment {
         var person: DirectoryPerson
@@ -52,7 +71,7 @@ extension LibraryStore {
         var track: String { String(sample.speaker.split(separator: " ").first ?? "") }
     }
 
-    private func score(_ sample: VoiceSample, profiles: [Enrollment]) -> WindowScore? {
+    private nonisolated static func score(_ sample: VoiceSample, profiles: [Enrollment]) -> WindowScore? {
         var ranked: [(Enrollment, Double)] = []
         for profile in profiles {
             let scores = profile.vectors.map { VoiceSimilarity.cosine(sample.embedding, $0) }.sorted()
@@ -66,16 +85,17 @@ extension LibraryStore {
             runnerUpName: second?.0.person.name, runnerUpSimilarity: second?.1, margin: best.1 - (second?.1 ?? 0))
     }
 
-    private func matchWindows(meeting: Meeting, record: VoiceEvidence, profiles: [Enrollment], tuning: VoiceTuning)
+    private nonisolated static func matchWindows(meeting: Meeting, record: VoiceEvidence, profiles: [Enrollment], tuning: VoiceTuning)
         -> (matches: [String: SpeakerAttribution], diagnostics: [VoiceDiagnostic]) {
         let independent = Self.independent(record.samples.filter { !record.passages(for: $0).isEmpty })
         let usable = independent.filter { !record.passages(for: $0).isEmpty }
         let compatible = profiles.filter { $0.modelID == record.modelID }
         let scores = usable.compactMap { score($0, profiles: compatible) }
+        let sharedSources = meeting.sharedReconstructionSourceIDs
         func protected(_ score: WindowScore) -> Bool {
             if meeting.speakerNames[score.sample.speaker]?.isEmpty == false || meeting.hasNamedSourceLabel(score.sample.speaker) { return true }
             return record.passages(for: score.sample).contains { passage in
-                guard let assignment = meeting.speakerAttributions?[passage.id], assignment.method == "manual" else { return false }
+                guard let assignment = meeting.speakerAttributions?[passage.id], ["manual", "source"].contains(assignment.method) else { return false }
                 return assignment.name.isEmpty || assignment.employeeID != score.profile.person.id
             }
         }
@@ -95,8 +115,8 @@ extension LibraryStore {
                 similarity: group.map(\.similarity).min() ?? 0, margin: group.map(\.margin).min() ?? 0, sampleCount: group.count)
             for segment in meeting.segments {
                 let sourceIDs = meeting.transcriptSourceSegmentIDs?[segment.id] ?? [segment.id]
-                guard !sourceIDs.isEmpty, sourceIDs.allSatisfy(covered.contains),
-                      meeting.speakerAttributions?[segment.id]?.method != "manual",
+                guard !sourceIDs.isEmpty, sharedSources.isDisjoint(with: sourceIDs), sourceIDs.allSatisfy(covered.contains),
+                      !["manual", "source"].contains(meeting.speakerAttributions?[segment.id]?.method ?? ""),
                       meeting.speakerNames[segment.speaker]?.isEmpty != false, !meeting.hasNamedSourceLabel(segment.speaker) else { continue }
                 matches[segment.id] = attribution; matchedLabels.insert(segment.speaker)
             }
@@ -131,21 +151,43 @@ extension LibraryStore {
         return (matches, diagnostics)
     }
 
-    private func applyVoiceMatches(people: [DirectoryPerson], configuration: LibrarySettings) throws -> VoiceprintReport {
-        try locked {
-            let settings = try self.settings()
-            guard settings == configuration else { throw JottieError.conflict("Voice learning settings changed. Retry re-evaluation.") }
-            let all = try meetings()
-            let storage = VoiceEvidenceStorage(root: root, testKey: voiceStorageKey)
-            let byID = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0) })
+    private func applyVoiceMatches(people: [DirectoryPerson], configuration: LibrarySettings) async throws -> VoiceprintReport {
+        let input = try voiceInputFingerprint(configuration: configuration, people: people)
+        let all = try meetings(), root = self.root, key = voiceStorageKey
+        let diagnostics = self.diagnostics
+        let (updates, report) = try await Task.detached(priority: .utility) {
+            let span = diagnostics.begin(.voiceScoring); defer { diagnostics.end(span) }
+            let storage = VoiceEvidenceStorage(root: root, testKey: key)
             var records: [UUID: VoiceEvidence] = [:]
-            if settings.voiceLearningEnabled && settings.bambooEnabled {
+            if configuration.voiceLearningEnabled && configuration.bambooEnabled {
                 for meeting in all {
-                    guard let record = try storage.load(meeting.sourceID), record.company == settings.bambooCompany,
-                          record.generation == settings.voiceLearningGeneration, record.originalSegments == meeting.originalTranscript else { continue }
+                    guard let record = try storage.load(meeting.sourceID), record.company == configuration.bambooCompany,
+                          record.generation == configuration.voiceLearningGeneration, record.originalSegments == meeting.originalTranscript else { continue }
                     records[meeting.id] = record
                 }
             }
+            return Self.calculateVoiceMatches(all: all, records: records, people: people, settings: configuration)
+        }.value
+        let latest = try voiceInputFingerprint(configuration: configuration, people: people)
+        let token = try overviewRevision()
+        try locked {
+            guard try settings() == configuration, latest == input,
+                  try overviewRevision() == token else {
+                throw JottieError.conflict("Voice inputs changed during re-evaluation. Retry with the current corrections.")
+            }
+            for update in updates {
+                // Preserve analyses, filing and other changes saved while scoring.
+                var current = try meeting(update.id)
+                guard current.speakerAttributions != update.speakerAttributions || current.voiceSuggestions != update.voiceSuggestions else { continue }
+                current.speakerAttributions = update.speakerAttributions; current.voiceSuggestions = update.voiceSuggestions
+                try commit(current)
+            }
+        }
+        return report
+    }
+    private nonisolated static func calculateVoiceMatches(all: [Meeting], records: [UUID: VoiceEvidence], people: [DirectoryPerson], settings: LibrarySettings) -> ([Meeting], VoiceprintReport) {
+            let byID = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0) })
+            var updates: [Meeting] = []
             var profiles: [String: Enrollment] = [:]
             for meeting in all {
                 guard let record = records[meeting.id] else { continue }
@@ -172,14 +214,14 @@ extension LibraryStore {
             for meeting in all {
                 var updated = meeting
                 var assignments = (meeting.speakerAttributions ?? [:]).filter { $0.value.method != "voice" }
-                var suggestions: [String: SpeakerAttribution] = [:]
+                var suggestions = (meeting.voiceSuggestions ?? [:]).filter { id, _ in meeting.speakerAttributions?[id]?.basis.contains("personal_microphone_voice_conflict") == true }
                 if let record = records[meeting.id] {
                     let result = matchWindows(meeting: meeting, record: record, profiles: Array(profiles.values), tuning: settings.voiceTuning)
                     report.diagnostics[meeting.id] = result.diagnostics
                     report.captureTuning[meeting.id] = record.captureTuning
                     report.matchedPassages += result.matches.count
                     if settings.voiceAutoAssign { assignments.merge(result.matches) { _, voice in voice } }
-                    else { suggestions = result.matches }
+                    else { suggestions.merge(result.matches) { _, fresh in fresh } }
                 } else if settings.voiceLearningEnabled {
                     report.diagnostics[meeting.id] = [VoiceDiagnostic(speaker: "recording", storedWindows: 0, usableWindows: 0,
                         reason: "No compatible saved voice evidence. Deleted audio cannot be separated again.")]
@@ -187,11 +229,10 @@ extension LibraryStore {
                 updated.speakerAttributions = assignments.isEmpty ? nil : assignments
                 updated.voiceSuggestions = suggestions.isEmpty ? nil : suggestions
                 if updated.speakerAttributions != meeting.speakerAttributions || updated.voiceSuggestions != meeting.voiceSuggestions {
-                    try commit(updated); report.changedMeetings += 1
+                    updates.append(updated); report.changedMeetings += 1
                 }
             }
-            return report
-        }
+            return (updates, report)
     }
 
     /// Deterministic, non-overlapping selection per audio track, retaining source contribution IDs.

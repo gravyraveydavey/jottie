@@ -65,6 +65,7 @@ import JottieKnowledge
     #expect(model.selection == [model.hits[0].id])
     model.select(model.hits[2].id, range: true)
     #expect(model.selection.count == 3)
+    await model.loadSelectedMeeting()
     #expect(model.selectedMeeting?.id == model.hits[2].id)
     model.select(model.hits[1].id, extending: true)
     #expect(model.selection.count == 2)

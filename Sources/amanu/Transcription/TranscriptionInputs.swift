@@ -167,6 +167,7 @@ struct TranscriptionInputs {
                 }
             }
 
+            SessionState.update(session, with: [SessionState.Key.transcriptionPhase: "speech"])
             log("transcribing \(track.file)\(track.channel.map { " channel \($0)" } ?? "") "
                 + "(\(engine.name))")
             // A failed track must not turn into a successful partial transcript:
@@ -175,6 +176,7 @@ struct TranscriptionInputs {
             do {
                 segments = try await engine.transcribe(file)
                 if separateSpeakers && !segments.isEmpty {
+                    SessionState.update(session, with: [SessionState.Key.transcriptionPhase: "speakers"])
                     log("separating local speaker voices in \(track.file)")
                     let intervals: [SpeakerInterval]
                     if let voiceCollector {

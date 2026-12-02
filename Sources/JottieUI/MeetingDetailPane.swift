@@ -30,8 +30,8 @@ import JottieLibrary
                     .buttonStyle(JottieButtonStyle(compact: true)).help("Copy the current tab's content")
                 Menu {
                     Button("Export Markdown…") { model.export() }
-                    Button("Regenerate analysis") { Task { await model.regenerate(meeting) } }
-                        .disabled(model.working || model.isSummarizing(meeting))
+                    Button(model.summaryActionLabel(for: meeting)) { Task { await model.regenerate(meeting) } }
+                        .disabled(model.isSummarizing(meeting) || model.summaryJob(for: meeting)?.state == "pending")
                     Button("Move to Trash", role: .destructive) { model.trashSelection() }
                 } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize().help("Export, regenerate or move to Trash")
             }.font(JottieStyle.font(12)).padding(.horizontal, 20).frame(height: 48)
@@ -54,7 +54,9 @@ import JottieLibrary
                             if meeting.cleanupDraft != nil || model.isCleaning(meeting) || transcriptTab == "Cleanup suggestions" {
                                 HStack(spacing: 18) {
                                     ForEach(["Original transcript", "Cleanup suggestions"], id: \.self) { name in
-                                        DocumentTab(title: name, icon: name == "Cleanup suggestions" ? "wand.and.stars" : "doc.text", selected: transcriptTab == name, processing: name == "Cleanup suggestions" && model.isCleaning(meeting)) { activeTranscriptPassage = nil; transcriptTab = name }
+                                        DocumentTab(title: name == "Original transcript" ? "Current transcript" : name,
+                                            icon: name == "Cleanup suggestions" ? "wand.and.stars" : "doc.text",
+                                            selected: transcriptTab == name, processing: name == "Cleanup suggestions" && model.isCleaning(meeting)) { activeTranscriptPassage = nil; transcriptTab = name }
                                     }
                                     Spacer()
                                 }
@@ -101,12 +103,12 @@ import JottieLibrary
                 Button { Task { await model.regenerate(meeting) } } label: {
                     HStack(spacing: 6) {
                         if model.isSummarizing(meeting) { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-                        else { Image(systemName: "arrow.triangle.2.circlepath") }
-                        Text(model.isSummarizing(meeting) ? "Updating summary…" : "Regenerate summary")
+                        else { Image(systemName: model.summaryActionIcon(for: meeting)) }
+                        Text(model.summaryActionLabel(for: meeting))
                     }
                 }
-                    .buttonStyle(JottieButtonStyle(kind: .outline, compact: true)).disabled(model.working || model.isSummarizing(meeting))
-                    .help("Regenerate only this meeting's summary using your saved prompt and Codex settings")
+                    .buttonStyle(JottieButtonStyle(kind: .outline, compact: true)).disabled(model.isSummarizing(meeting) || model.summaryJob(for: meeting)?.state == "pending")
+                    .help("Generate this meeting's summary using your saved prompt and Codex settings; queued if other work is running")
             }
             if let analysis = meeting.analysis?.analysis {
                 JottieSection(title: "At a glance") { SummaryMarkdown(analysis.summary) }
@@ -149,10 +151,14 @@ import JottieLibrary
     private var transcript: some View {
         LazyVStack(alignment: .leading, spacing: 30) {
             HStack {
-                Text("click speaker label or text to edit").font(JottieStyle.font(11)).foregroundStyle(JottieStyle.muted)
+                Text(showOriginalTranscript ? "Original transcription" : meeting.preparation?.automaticEditing == true ? "Automatically edited transcript" : "Click a speaker or passage to edit")
+                    .font(JottieStyle.font(11)).foregroundStyle(JottieStyle.muted)
                 Spacer()
                 TranscriptCleanupTools(model: model, meeting: meeting, showOriginal: $showOriginalTranscript,
                     beforeOpen: { activeTranscriptPassage = nil }) { transcriptTab = "Cleanup suggestions" }
+            }
+            if !showOriginalTranscript, meeting.preparation?.warnings.contains("transcript_edit_partial") == true {
+                Text(PreparationMessage.warning("transcript_edit_partial")).font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)
             }
             let displayed = transcriptMeeting
             let displayNames = displayed.displaySpeakerNames

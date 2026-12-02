@@ -26,6 +26,10 @@ public struct RecordingContext: Codable, Sendable, Equatable {
     public var echoSegmentsRemoved: Int?
     public var playbackOverride: String?
     public var userNote: String?
+    public var microphoneUsage: MicrophoneUsage?
+    public var microphoneOwnerName: String?
+    public var microphoneUsageOverride: MicrophoneUsage?
+    public var microphoneOwnerOverride: String?
     public init() {}
     public var echoRisk: String {
         if (echoSegmentsRemoved ?? 0) > 0 { return "Matching speech was detected on both audio tracks." }
@@ -60,14 +64,23 @@ public struct TranscriptCleanupPreferences: Codable, Sendable, Equatable {
 public enum TranscriptTurnAssembly {
     public static func speakerKey(_ segment: Segment, meeting: Meeting) -> String {
         if meeting.speakerAttributions?[segment.id]?.method == "manual", meeting.speakerAttributions?[segment.id]?.name.isEmpty == true { return "unknown:" + segment.id }
-        if let person = meeting.attribution(for: segment), person.method == "manual" || person.method == "transcript" {
+        if let person = meeting.attribution(for: segment), !person.name.isEmpty {
             return "person:" + (person.employeeID ?? NameAliases.normalise(person.name))
         }
         if ["them", "speaker", "unknown", "me unknown"].contains(segment.speaker) { return "unknown:" + segment.id }
         return "voice:" + segment.speaker
     }
     public static func removingFillers(_ text: String) -> String {
-        let value = text.replacingOccurrences(of: #"(?i)(?<![\p{L}\p{N}_-])(?:um+|uh+|erm+)(?![\p{L}\p{N}_-]|\s+huh\b)[,;:]?"#, with: "", options: .regularExpression)
+        let expression = try! NSRegularExpression(pattern: #"(?i)(?<![\p{L}\p{N}_-])(?:um+|uh+|erm+)(?![\p{L}\p{N}_-]|\s+huh\b)[,;:]?"#)
+        var stripped = text
+        for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let original = Range(match.range, in: text) else { continue }
+            let token = text[original].filter(\.isLetter)
+            // Ambiguous uppercase tokens may be technical acronyms (e.g. ERM).
+            guard token != token.uppercased() else { continue }
+            if let range = Range(match.range, in: stripped) { stripped.removeSubrange(range) }
+        }
+        let value = stripped
             .replacingOccurrences(of: #"\s+([,.!?;:])"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"^[,;:\s]+"#, with: "", options: .regularExpression)
@@ -75,10 +88,11 @@ public enum TranscriptTurnAssembly {
         return value.contains(where: { $0.isLetter || $0.isNumber }) ? value : ""
     }
     public static func isOnlyFillers(_ text: String) -> Bool { removingFillers(text).isEmpty }
-    public static func groups(in meeting: Meeting, enabled: Bool = true) -> [[Segment]] {
+    public static func groups(in meeting: Meeting, enabled: Bool = true, requireIdentity: Bool = false) -> [[Segment]] {
         var groups: [[Segment]] = []
         for segment in meeting.segments {
             if enabled, let last = groups.last?.last, let first = groups.last?.first,
+               !requireIdentity || (meeting.attribution(for: last) != nil && meeting.attribution(for: segment) != nil),
                speakerKey(last, meeting: meeting) == speakerKey(segment, meeting: meeting),
                segment.startMS >= last.startMS, segment.startMS - last.endMS <= 2500,
                segment.startMS - first.startMS <= 45_000,
@@ -160,17 +174,23 @@ public struct TranscriptCleanupResult: Codable, Sendable, Equatable {
                 }
             }
             if change.kind == "duplicate" {
+                // A prepared target may represent several canonical fragments.
+                // Validate the same full range that was shown to the model.
+                let targetChange = changes.first { $0.segmentID == change.duplicateOf && !$0.replacementText.isEmpty }
+                let targetParts = (targetChange?.sourceIDs ?? change.duplicateOf.map { [$0] } ?? []).compactMap { source[$0] }
                 guard change.replacementText.isEmpty, let otherID = change.duplicateOf, !ids.contains(otherID),
                       let other = source[otherID],
-                      max(other.startMS, segment.startMS) <= min(other.endMS, parts.map(\.endMS).max() ?? segment.endMS) + 2000 else {
+                      max(targetParts.map(\.startMS).min() ?? other.startMS, segment.startMS) <= min(targetParts.map(\.endMS).max() ?? other.endMS, parts.map(\.endMS).max() ?? segment.endMS) + 2000 else {
                     throw JottieError.invalid("A removed duplicate must reference nearby retained speech.")
                 }
             } else if change.kind == "filler" {
                 guard change.replacementText.isEmpty, change.duplicateOf == nil, TranscriptTurnAssembly.isOnlyFillers(change.originalText) else {
                     throw JottieError.invalid("Only hesitation-only passages can be removed as fillers.")
                 }
-            } else if change.replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || change.duplicateOf != nil {
-                throw JottieError.invalid("Only duplicates or hesitation-only passages may be removed.")
+            } else if change.replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw JottieError.invalid("cleanup_empty_wording")
+            } else if change.duplicateOf != nil {
+                throw JottieError.invalid("cleanup_wording_has_duplicate_reference")
             }
         }
         for suggestion in speakerSuggestions {

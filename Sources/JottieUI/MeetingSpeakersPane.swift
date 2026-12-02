@@ -8,7 +8,27 @@ import JottieLibrary
     @ViewState private var choosingCalendar = false
     @ViewState private var correcting: ReconciledSpeaker?
     var body: some View {
+        let unresolvedReasons = meeting.unresolvedIdentityReasons
         VStack(alignment: .leading, spacing: 28) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(meeting.preparation == nil ? "Speaker reconciliation has not completed" : meeting.isPrepared ? "Speaker reconciliation complete" : "Speaker inputs changed")
+                        .font(JottieStyle.font(13, .medium))
+                    let unresolved = unresolvedReasons.count
+                    if unresolved > 0 {
+                        Text("\(unresolved) passages remain unattributed. Acoustic labels are provisional and do not count people. Confirm your microphone setup or correct an assignment to improve the evidence.")
+                            .font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(meeting.preparation?.warnings ?? [], id: \.self) { warning in
+                        Text(PreparationMessage.warning(warning))
+                            .font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)
+                    }
+                }
+                Spacer()
+                Button("Reconcile speakers") { Task { await model.reconcileSpeakers(meeting) } }
+                    .buttonStyle(JottieButtonStyle(kind: .outline, compact: true)).disabled(model.working)
+                    .help("Use confirmed setup, saved voice evidence and Codex conversation analysis; keep the existing summary")
+            }
             if model.advancedSettings && model.savedSettings.voiceLearningEnabled {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -35,6 +55,10 @@ import JottieLibrary
                                 .buttonStyle(JottieButtonStyle(kind: .outline, compact: true))
                         }
                         FlowLayout { ForEach(row.sources, id: \.self) { JottieBadge(text: $0) } }
+                        let reasons = Set(row.segmentIDs.compactMap { unresolvedReasons[$0] })
+                        ForEach(reasons.sorted(), id: \.self) { reason in
+                            Text(PreparationMessage.reason(reason)).font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)
+                        }
                         if let suggestion = row.segmentIDs.compactMap({ meeting.voiceSuggestions?[$0] }).first,
                            let match = suggestion.voiceMatch {
                             VStack(alignment: .leading, spacing: 6) {
@@ -93,7 +117,7 @@ import JottieLibrary
                         Text("Speaker or meeting details changed.").foregroundStyle(JottieStyle.muted)
                         Button("Regenerate summary") { Task { await model.regenerate(meeting) } }
                             .buttonStyle(.plain).foregroundStyle(JottieStyle.accent)
-                            .disabled(model.working || model.isSummarizing(meeting))
+                            .disabled(model.isSummarizing(meeting) || model.summaryJob(for: meeting)?.state == "pending")
                     }.font(JottieStyle.font(11))
                 }
             }
@@ -125,8 +149,8 @@ import JottieLibrary
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Apply to this row's passages, or select individual passages. Leave the name blank to mark them unknown. This correction overrides future AI analysis.")
                         .font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted).fixedSize(horizontal: false, vertical: true)
-                    TextField("Type a name, alias or email to search BambooHR", text: $name).textFieldStyle(JottieInputStyle())
-                        .accessibilityLabel("Speaker name and BambooHR search")
+                    TextField("Search calendar attendees and BambooHR, or enter a name", text: $name).textFieldStyle(JottieInputStyle())
+                        .accessibilityLabel("Speaker name, calendar attendee and BambooHR search")
                         .onChange(of: name) { _, value in
                             if let selectedName, selectedName != value { employeeID = nil; self.selectedName = nil; role = "" }
                         }
@@ -145,7 +169,11 @@ import JottieLibrary
                             }
                         }.frame(height: min(280, max(100, CGFloat(row.segmentIDs.count) * 72)))
                     }
-                    let suggestions = meeting.analysis?.analysis.speakerCandidates?.filter { $0.label == row.label } ?? []
+                    let suggestions = meeting.identityResolution?.claims.filter { !Set($0.targetPassageIDs).isDisjoint(with: row.segmentIDs) }
+                        ?? (meeting.analysis?.analysis.speakerCandidates?.filter { $0.label == row.label }.map {
+                            SpeakerClaim(targetPassageIDs: $0.segmentIDs ?? row.segmentIDs, name: $0.name, confidence: $0.confidence ?? 0,
+                                         basis: $0.basis ?? [], evidence: $0.evidence)
+                        } ?? [])
                     if !suggestions.isEmpty {
                         DisclosureGroup("AI suggestions") {
                             ForEach(Array(suggestions.enumerated()), id: \.offset) { _, candidate in
@@ -171,7 +199,7 @@ import JottieLibrary
                             try await model.store.editTranscript(meetingID: meeting.id, text: [:],
                                 assignments: Dictionary(uniqueKeysWithValues: targets.map { ($0, SpeakerAttribution(name: name, jobTitle: role, employeeID: employeeID, method: "manual")) }),
                                 expectedRevision: meeting.transcriptRevision, expectedSpeakerRevision: meeting.speakerRevision)
-                            await model.reload(); dismiss()
+                            await model.refreshMeeting(meeting.id); dismiss()
                         } catch { self.error = error.localizedDescription; saving = false }
                     }
                 }.buttonStyle(JottieButtonStyle(kind: .primary)).disabled(saving || (choosePassages && selected.isEmpty))
@@ -188,8 +216,9 @@ import JottieLibrary
     }
 
     private var speakerChoices: some View {
-        let invited = SpeakerChoice.calendarCandidates(for: meeting, people: model.directoryPeople)
-        let matches = SpeakerChoice.directoryMatches(name, people: model.directoryPeople)
+        let invited = model.speakerChoices.calendarCandidates(for: meeting, query: name)
+        let shortlisted = Set(invited.map(\.id))
+        let matches = model.speakerChoices.directoryMatches(name).filter { !shortlisted.contains($0.id) }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if !invited.isEmpty {
@@ -197,9 +226,12 @@ import JottieLibrary
                     ForEach(invited) { choice in choiceButton(choice) }
                 }
                 if !NameAliases.normalise(name).isEmpty {
-                    Text("BambooHR directory · \(matches.count) matches").font(JottieStyle.font(11, .semibold)).foregroundStyle(JottieStyle.muted)
-                    ForEach(matches) { choice in choiceButton(choice) }
-                    if matches.isEmpty { Text("No directory matches. You can save the name you entered.").font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted) }
+                    if !matches.isEmpty {
+                        Text("BambooHR directory · \(matches.count) matches").font(JottieStyle.font(11, .semibold)).foregroundStyle(JottieStyle.muted)
+                        ForEach(matches) { choice in choiceButton(choice) }
+                    } else if invited.isEmpty {
+                        Text("No matches. You can save the name you entered.").font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)
+                    }
                 } else {
                     Text(model.directoryPeople.isEmpty ? "Sync BambooHR in Settings → Integrations for directory suggestions, or enter a name." : "Type to search all \(model.directoryPeople.count) people in the synced BambooHR directory, or enter a name.")
                         .font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)

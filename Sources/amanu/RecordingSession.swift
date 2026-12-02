@@ -53,6 +53,7 @@ final class RecordingSession {
     /// holding the microphone, attendees, link. Shapes the folder name and
     /// most of meta.json.
     let context: MeetingContext
+    private let microphoneSetup: RecordingContext
     let trigger: Trigger
 
     var title: String? { context.title }
@@ -123,9 +124,22 @@ final class RecordingSession {
         trigger: Trigger = .manual,
         mic: MicTrackRecorder? = nil,
         system: SystemTrackRecorder? = nil,
-        writeFile: @escaping FileWriter = RecordingSession.durableWrite
+        writeFile: @escaping FileWriter = RecordingSession.durableWrite,
+        recordingSetup: RecordingContext? = nil
     ) throws {
         self.context = context
+        if let recordingSetup { microphoneSetup = recordingSetup }
+        else {
+            var setup = RecordingContext()
+            if !Home.runsInsideTests {
+                let path = Home.current.url.appendingPathComponent("Library/Application Support/Jottie/settings.json")
+                if let data = try? Data(contentsOf: path), let settings = try? Codec.decode(LibrarySettings.self, from: data) {
+                    setup.microphoneUsage = settings.microphoneUsage
+                    setup.microphoneOwnerName = settings.microphoneOwnerName
+                }
+            }
+            microphoneSetup = setup
+        }
         self.trigger = trigger
         self.tapFamilies = context.appFamilies
         // Built here rather than as default arguments: a default argument is
@@ -250,7 +264,7 @@ final class RecordingSession {
         if pausedFor > 0 { meta["paused_seconds"] = Int(pausedFor) }
         if !trackEverStalled.isEmpty { meta["stalled_tracks"] = trackEverStalled.sorted() }
         meta["mic_capture"] = mic.capture.meta
-        if let data = try? Codec.encode(mic.recordingContext), let context = try? JSONSerialization.jsonObject(with: data) {
+        if let data = try? Codec.encode(recordingContextSnapshot), let context = try? JSONSerialization.jsonObject(with: data) {
             meta["recording_context"] = context
         }
         // Every route change the mic track survived: headphones connecting,
@@ -581,6 +595,12 @@ final class RecordingSession {
     /// `stopped` is the meta.json a stop could not write. It is kept here
     /// instead, without our pid, so that the folder stays a session and the
     /// next recovery adopts it rather than mistaking it for one in progress.
+    private var recordingContextSnapshot: RecordingContext {
+        var snapshot = mic.recordingContext
+        snapshot.microphoneUsage = microphoneSetup.microphoneUsage
+        snapshot.microphoneOwnerName = microphoneSetup.microphoneOwnerName
+        return snapshot
+    }
     private func writeManifest(stopped: [String: Any]? = nil) {
         let iso = ISO8601DateFormatter()
         var manifest: [String: Any] = [
@@ -594,7 +614,7 @@ final class RecordingSession {
             manifest["pid"] = ProcessInfo.processInfo.processIdentifier
         }
         if let title { manifest["title"] = title }
-        if let data = try? Codec.encode(mic.recordingContext), let context = try? JSONSerialization.jsonObject(with: data) {
+        if let data = try? Codec.encode(recordingContextSnapshot), let context = try? JSONSerialization.jsonObject(with: data) {
             manifest["recording_context"] = context
         }
         manifest.merge(context.metaFields) { current, _ in current }

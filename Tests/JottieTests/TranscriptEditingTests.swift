@@ -161,6 +161,21 @@ private func editingFixture() -> Meeting {
     #expect(SpeakerChoice.directoryMatches("  ", people: people).isEmpty)
 }
 
+@Test func calendarAutocompleteFiltersGuestsAndDirectoryAliasesWithoutDuplicates() {
+    var meeting = editingFixture()
+    let people = [DirectoryPerson(id: "alex", name: "Alex Example", workEmail: "alex@example.test", jobTitle: "Writer", aliases: ["Lex"])]
+    meeting.calendarContext = CalendarEventContext(id: "event", calendarID: "calendar", calendarTitle: "Test", title: "Planning",
+        start: Date(), end: Date(), invitees: meeting.participants)
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: people).count == 2)
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: people, query: "guest").map(\.name) == ["Guest Visitor"])
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: people, query: "guest@example.test").map(\.name) == ["Guest Visitor"])
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: people, query: "Lex").map(\.employeeID) == ["alex"])
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: people, query: "Writer").map(\.employeeID) == ["alex"])
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: people, query: "unmatched").isEmpty)
+    meeting.calendarContext?.invitees = []
+    #expect(SpeakerChoice.calendarCandidates(for: meeting, people: [], query: "Guest").count == 1)
+}
+
 @Test func inlineEditsMergeDifferentPassagesAndKeepTheLatestSpeakerAssignments() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

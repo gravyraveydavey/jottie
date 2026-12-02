@@ -140,21 +140,19 @@ enum Schemas {
     static var evidence: [String: Any] { object(["segmentID": string, "quote": string]) }
     static func finding(_ statuses: [String]) -> [String: Any] {
         object(["id": string, "text": string, "status": ["type": "string", "enum": statuses],
-                "owner": nullable, "dueDate": nullable, "evidence": array(evidence)])
+                "owner": nullable, "dueDate": nullable, "evidence": array(passageReference)])
     }
-    static var analysis: Data {
+    private static var passageReference: [String: Any] { object(["segmentID": string]) }
+    static var summary: Data {
         get throws {
             try JSONSerialization.data(withJSONObject: object([
                 "schemaVersion": ["type": "integer", "const": 1], "title": string, "summary": string,
-                "summaryEvidence": array(evidence), "topics": array(string), "tags": ["type": "array", "items": string, "maxItems": 10],
+                "summaryEvidence": array(passageReference), "topics": array(string), "tags": ["type": "array", "items": string, "maxItems": 10],
                 "primaryTag": nullable, "decisions": array(finding(["proposed", "confirmed", "rejected", "superseded", "unclear"])),
                 "actions": array(finding(["proposed", "committed", "in_progress", "blocked", "completed", "unclear"])),
                 "questions": array(finding(["open", "resolved", "unclear"])), "uncertainties": array(string),
                 "sensitivity": ["type": "string", "enum": ["normal", "sensitive", "uncertain"]]
-                , "speakerCandidates": array(object(["label": string, "name": string, "evidence": array(evidence),
-                    "segmentIDs": array(string), "confidence": ["type": "number", "minimum": 0, "maximum": 1],
-                    "basis": array(["type": "string", "enum": ["self_introduction", "direct_address_response", "elimination", "role_context", "alias", "voice_consistency"]])]))
-            ]))
+            ]), options: .sortedKeys)
         }
     }
     static var context: Data {

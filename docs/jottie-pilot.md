@@ -1,5 +1,12 @@
 # Jottie macOS pilot
 
+## Automatic edited transcripts
+
+With Codex analysis enabled, new Parakeet captures use one AI pass to reconstruct
+readable, speaker-attributed turns and a second to summarise the saved edit. The
+recorded source remains available. Queue shows section progress and distinguishes
+summary reference failures from provider failures. See [Processing pipeline](processing-pipeline.md).
+
 ## Google Workspace compatibility
 
 Google Calendar uses the existing selected-calendar EventKit integration after the Google account is synced through macOS Internet Accounts. A separate opt-in Google Meet notice and bundled Brave/Chrome/Edge companion can post the saved plain-text notice into a matching joined call after recording starts. Microsoft calendars, Teams notices and file publishing remain independent. The companion uses short-lived recording authorization and durable per-occurrence reservations; unsupported chat controls and uncertain delivery use manual copying. See [Google setup, scope and validation](jottie-google.md). Live Google consent, installed browser-host discovery and actual Meet chat delivery remain separate checks.
@@ -13,6 +20,22 @@ Only a successfully started recording, an unambiguous current invitation from se
 Validation: the Jottie library suite passed with 211 reported tests; all 45 focused auto-recording, recording-session and Teams capture tests passed. Synthetic Graph tests cover custom Unicode/multiline content, opt-out, membership/lookup failures, concurrent writers, recurring meetings, cancellation and uncertain delivery. The native message-editor/settings layout was rendered and visually inspected. Capture-wide attempts exited without a completion summary during inherited AppKit suites, so those attempts are not counted as a full capture-suite pass.
 
 The optimized arm64 local pilot was packaged and replaced in place as 0.6.5 build 466 using the existing ad-hoc signing configuration. Signature, embedded-framework CLI launch and macOS 14.2 compatibility checks passed. Automatic Teams activity detection requires macOS 14.4 or later. Jottie is left closed; the feature remains off until configured. Live Microsoft consent, Keychain recovery and actual Teams chat delivery were not exercised. See [Microsoft setup and limitations](jottie-microsoft.md#teams-recording-announcements).
+
+## Background queue and context consolidation — 4 November 2026
+
+Manual speaker correction filters calendar invitees, including external guests, alongside the cached BambooHR directory. Both the correction sheet and inline picker search names, email addresses and matched directory aliases/job titles, without duplicating a directory match already shown under Calendar.
+
+Folder context is an edited snapshot of the project: each new summary rewrites the previous snapshot and may remove obsolete actions, questions, decisions and updates. Omitted entries are no longer automatically appended again. Processed meeting revisions are tracked separately from retained evidence so deliberately pruned material does not get replayed on the next update. Retained claims still require valid summary evidence. Context uses neutral project prose without speaker quotations or speech attribution. The folder view leads with the current position and relevant outcomes; it no longer repeats the latest three meeting summaries. Copy/export keeps readable prose, with structured provenance retained in canonical context JSON and source meetings linked separately in the UI. Existing contexts refresh under the revised context policy.
+
+Summary generation requested during other processing is durably queued and acknowledged in the manager. Repeated requests coalesce, and queued work is picked up after the active operation. Meetings without generated analysis use “Generate summary” and a sparkle icon; existing generated summaries use “Regenerate summary”. Previous summaries remain available during processing.
+
+With Codex analysis enabled, newly imported or processed transcripts register separate cleanup-preview and summary jobs before execution. Cleanup suggestions are prepared first; the summary uses the saved transcript. Cleanup changes still require review and application, followed by explicit summary regeneration when text changes. Automatic cleanup failures retain retry state. The analysis toggle describes both background tasks, and disabling analysis prevents automatic text processing.
+
+Pending, deferred and held background jobs can be removed from Queue. Removal persists in the work ledger and survives discovery, restart and search-index rebuild; an explicit generation/cleanup request can revive that work. Active jobs retain their leases. Pending transcription jobs can also be removed: their audio stays on disk, removal survives rescan/restart, and an explicit re-transcription request restores eligibility. Removal acquires the capture claim and cannot interrupt active transcription.
+
+Validation: the full macOS capture/backend suite passed with 795 reported tests and LocalVQE required. The final Jottie run passed with 146 reported tests, including the new queue, context-pruning and calendar-search regressions; the six focused capture queue/transcription checks also passed. Synthetic native UI checks verified first-generation wording/icon, queue confirmation during active processing, removal, calendar-guest filtering and the consolidated folder layout. No live Codex, calendar, BambooHR or Microsoft requests were used.
+
+The local arm64 pilot was packaged and replaced in place as 0.6.5 build 463. Code-signature verification, embedded-framework launch and macOS 14.2 compatibility checks passed. This remains a local ad-hoc-signed build.
 
 The capture pipeline remains in the inherited executable target. New work is isolated into models, library persistence, knowledge processing, SwiftUI and MCP targets. JSON contracts are version 1; Windows should implement these contracts rather than sharing macOS view code.
 
@@ -162,3 +185,46 @@ The transcript toolbar uses a native vector broom icon and the small “click sp
 The main and imported summary bodies render CommonMark blocks natively. Nested unordered and ordered lists retain indentation, numbering, hanging wraps and continuation paragraphs, while inline bold text and links remain styled. This is a display change: existing summary text renders immediately without regeneration, and copying/exporting still preserves its original Markdown.
 
 Validation: the Jottie suite passed with 114 reported tests, including eight skipped opt-in checks. Five new tests cover nested list formatting, continuation paragraphs and links, tree topology/collapse, durable notice lifecycle and directory timestamp stability. Synthetic GUI checks confirmed the rendered summary, connected condensed tree, removed speaker copy, broom/hint and notice appearing after reassignment then clearing after mocked regeneration. The arm64 pilot was installed in place as 0.6.5 build 461 and reopened; code signatures, embedded-framework launch and macOS 14.2 compatibility passed. No live Codex, calendar or BambooHR requests were used for validation.
+
+## Library performance architecture — 5 November 2026
+
+The manager now browses a lightweight SQLite catalog and loads canonical meeting detail on selection. Speaker saves refresh the committed meeting directly; changed voice inputs schedule independent reevaluation. Window polling reads revision/progress state without running maintenance. Voice scoring runs off the library actor/lock and unchanged inputs reuse its report. Directory access is shared and alias search is prepared per directory revision.
+
+The disposable search projection has versioned migrations, individual source stamps, incremental reconciliation, indexed date/folder/action lookups, direct FTS row IDs and cursor paging. Recovery preserves canonical content and durable work/receipts. An unusable projection is served from memory without automatically deleting a potentially in-use database. Settings → Advanced can export bounded, content-free local performance measurements; upstream analytics remain disabled. See [performance architecture and validation](performance.md).
+
+
+### Performance pilot installed and checked — 5 November 2026
+
+The tested local arm64 app was installed in place as 0.6.5 build 464 after Jottie was quit. Signature, embedded-framework launch, macOS 14.2 compatibility and LocalVQE checks passed. Direct Computer Use verification of the packaged app passed against 2,000 synthetic passages and 244 directory entries: speaker alias lookup/reassignment, attribution persistence, inline text save/original retention and native diagnostics export. The speaker-save span measured 98.3 ms in this run. Settings and library directories were retained. See [the verification record](performance.md#installed-build-and-interactive-verification--5-november-2026).
+
+### Prepared transcript pipeline — 6 November 2026
+
+Automatic summaries now follow a durable preparation stage: explicit microphone
+setup and local voice matches, separate evidence-based speaker reconciliation,
+conservative local filler/echo handling and identity-aware fragment joining, then
+summary from the committed prepared transcript. AI wording cleanup remains an
+optional review. Existing summaries are retained until explicitly regenerated.
+
+Recording settings support personal/shared/varies microphone use, a capture-time
+snapshot and per-recording override. Source ownership is separate from biometric
+enrollment. Unknowns, conflicting evidence and preparation status are visible in
+Speakers. The prompt warns that speaker separation may split or merge people.
+
+Validated AI sections checkpoint for recovery, get one bounded repair, and check
+consent before every new request. Fresh work takes priority over deferred retries;
+held jobs show Needs attention. Optional cleanup uses typed operations and full
+merged-source time ranges. Diagnostics export controlled rejection counts and
+work timings without transcript content or job identifiers.
+
+Folder cadence has a persistent three-hour minimum/default. Queue/retry/bulk
+summary processing respects it; folder Update now overrides it. Pending transcripts
+do not invalidate folder context; committed summary evidence does.
+
+The full debug run passed 796 capture/backend and 182 Jottie tests with LocalVQE
+required; the optimized Jottie run passed all 182 reported tests. The tested arm64
+pilot was installed in place as 0.6.5 build 465, preserving its signing configuration
+and data locations. Signature, embedded-framework launch and macOS 14.2 checks
+passed. The packaged native stress fixture passed settings/override, preparation
+status, alias reassignment and durable text editing with 2,000 passages and 244
+directory entries. No live provider or publication check was used as validation.
+Jottie is left closed. See [the implementation and recovery contract](processing-pipeline.md).

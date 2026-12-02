@@ -7,9 +7,9 @@ import JottieLibrary
     let folder: Folder
     @ObservedObject var model: LibraryViewModel
     private var context: FolderContext? { model.contexts[folder.id] }
-    private var members: [Meeting] { model.folderMeetings(folder).sorted { $0.startedAt > $1.startedAt } }
+    private var members: [MeetingOverview] { model.folderMeetings(folder).sorted { $0.startedAt > $1.startedAt } }
     private var current: Bool {
-        context?.inputRevision == LibraryStore.contextFingerprint(folder: folder, folders: model.folders, meetings: model.meetings, settings: model.savedSettings)
+        context?.inputRevision == LibraryStore.contextFingerprint(folder: folder, folders: model.folders, overviews: model.meetings, settings: model.savedSettings)
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -39,22 +39,9 @@ import JottieLibrary
                     if members.isEmpty {
                         JottieEmpty(title: "No conversations here yet", message: "Move meetings into this folder or its subfolders to build a shared context.", icon: "folder")
                     } else if let context {
-                        JottieSection(title: "Context") { paragraph(context.overview) }
-                        JottieSection(title: "Latest updates") {
-                            ForEach(members.prefix(3)) { meeting in
-                                HStack(alignment: .top, spacing: 16) {
-                                    Rectangle().fill(JottieStyle.accent.opacity(0.2)).frame(width: 2)
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(meeting.startedAt.formatted(.dateTime.day().month(.abbreviated).year())).font(JottieStyle.font(11)).foregroundStyle(JottieStyle.muted)
-                                        Button { model.openMeeting(meeting.id) } label: { Label(meeting.displayTitle, systemImage: "arrow.up.right").font(JottieStyle.font(14, .medium)) }.buttonStyle(.plain).help("Open source meeting")
-                                        paragraph(meeting.analysis?.analysis.summary ?? meeting.importedSummary ?? "Awaiting summary")
-                                    }
-                                }.fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        JottieRule()
-                        entries("To-do", icon: "checklist", items: context.actions.filter { $0.status != "completed" })
+                        JottieSection(title: "Current position") { SummaryMarkdown(context.overview) }
                         entries("Decisions", icon: "checkmark", items: context.decisions)
+                        entries("Next steps", icon: "checklist", items: context.actions.filter { $0.status != "completed" })
                         entries("Open questions", icon: "questionmark.bubble", items: context.questions.filter { $0.status != "resolved" })
                         entries("Recent changes", icon: "clock.arrow.circlepath", items: context.recentChanges)
                         JottieSection(title: "Source meetings", icon: "link") {
@@ -72,17 +59,17 @@ import JottieLibrary
     private func paragraph(_ value: String) -> some View {
         Text(value).font(JottieStyle.font(14)).foregroundStyle(JottieStyle.muted).lineSpacing(9).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
-    private func entries(_ title: String, icon: String, items: [ContextEntry]) -> some View {
-        JottieSection(title: title, icon: icon, count: title == "To-do" ? items.count : nil) {
-            if items.isEmpty { paragraph("None recorded.") }
+    @ViewBuilder private func entries(_ title: String, icon: String, items: [ContextEntry]) -> some View {
+        if !items.isEmpty {
+          JottieSection(title: title, icon: icon) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading, spacing: 8) {
                     paragraph(item.text)
                     Text(([item.status.replacingOccurrences(of: "_", with: " "), item.owner, item.dueDate].compactMap { $0 }).joined(separator: " · "))
                         .font(JottieStyle.font(11)).foregroundStyle(JottieStyle.muted)
-                    ForEach(Array(Set(item.sources.map(\.meetingID))).sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in sourceButton(id) }
                 }
             }
+          }
         }
     }
     private func sourceButton(_ id: UUID) -> some View {

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import JottieModels
 
 @testable import amanu
 
@@ -134,6 +135,31 @@ struct RecordingSessionTests {
 
         #expect(try meta(in: session.dir)["stop_reason"] as? String == "manual")
         #expect(!exists(session.dir.appendingPathComponent(".recording.json")))
+    }
+
+    @Test("Microphone usage is frozen at capture start and retained in crash recovery")
+    func capturedMicrophoneSetupSurvivesStopAndRecovery() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var setup = RecordingContext(); setup.microphoneUsage = .personal; setup.microphoneOwnerName = "Alex Example"
+        let session = try RecordingSession(root: root, mic: FakeMicRecorder(), system: FakeSystemRecorder(), recordingSetup: setup)
+        setup.microphoneUsage = .shared; setup.microphoneOwnerName = "Different Name"
+        try session.start(systemAudioScope: "all")
+        let captured = try #require(try manifest(in: session.dir)["recording_context"] as? [String: Any])
+        #expect(captured["microphoneUsage"] as? String == "personal")
+        #expect(captured["microphoneOwnerName"] as? String == "Alex Example")
+        #expect(session.stop(reason: "manual"))
+        let saved = try #require(try meta(in: session.dir)["recording_context"] as? [String: Any])
+        #expect(saved["microphoneOwnerName"] as? String == "Alex Example")
+        let crash = root.appendingPathComponent("synthetic-crash")
+        try FileManager.default.createDirectory(at: crash, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 64).write(to: crash.appendingPathComponent("mic.caf"))
+        try JSONSerialization.data(withJSONObject: ["pid": 999_999, "files": ["mic": "mic.caf"], "recording_context": captured])
+            .write(to: crash.appendingPathComponent(".recording.json"))
+        #expect(RecordingSession.recoverInterrupted(root: root).map(\.lastPathComponent) == ["synthetic-crash"])
+        let recovered = try #require(try meta(in: crash)["recording_context"] as? [String: Any])
+        #expect(recovered["microphoneUsage"] as? String == "personal")
+        #expect(recovered["microphoneOwnerName"] as? String == "Alex Example")
     }
 
     /// A track that never delivered a buffer has no audio for an offset to

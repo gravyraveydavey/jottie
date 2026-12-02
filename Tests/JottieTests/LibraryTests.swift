@@ -174,11 +174,30 @@ private actor FakeRunner: StructuredRunner {
     #expect(sections.flatMap { $0 }.filter { $0.id == "s1" }.map(\.text).joined() == meeting.segments[0].text)
     let a = extraction(meeting).analysis
     var b = a; b.actions = []; b.decisions = []
+    b.summaryEvidence = [Evidence(segmentID: "s1", quote: "additional material")]
     let runner = FakeRunner([try Codec.encode(a), try Codec.encode(b), try Codec.encode(b)])
     let result = try await CodexAnalyzer(runner: runner).analyze(meeting, prompt: Prompts.summary, folders: [])
     #expect(result.actions.count == 1)
     #expect(result.decisions.count == 1)
     #expect(await runner.prompts.count == 3)
+}
+
+@Test func summaryEvidenceIsCopiedFromTheCitedPassageByJottie() async throws {
+    let meeting = sample()
+    let source = try #require(meeting.segments.first)
+    var output = extraction(meeting).analysis
+    output.summaryEvidence = [Evidence(segmentID: "outside-this-section", quote: source.text)]
+    let inventedReference = try Codec.encode(output)
+    output.summaryEvidence = [Evidence(segmentID: source.id, quote: "Paraphrased instead of transcribed")]
+    var response = try #require(JSONSerialization.jsonObject(with: Codec.encode(output)) as? [String: Any])
+    response["summaryEvidence"] = [["segmentID": source.id]]
+    let runner = FakeRunner([inventedReference, try JSONSerialization.data(withJSONObject: response)])
+
+    let result = try await CodexAnalyzer(runner: runner).analyze(meeting, prompt: Prompts.summary, folders: [])
+
+    #expect(result.summaryEvidence == [Evidence(segmentID: source.id, quote: source.text)])
+    #expect(await runner.prompts.count == 2)
+    try result.validate(segments: meeting.segments)
 }
 
 @Test func codexIsIsolatedAndHasNoPaidFallback() {
@@ -219,7 +238,7 @@ private actor CountingContext: FolderContextService {
     var settings = LibrarySettings(); settings.analysisEnabled = true
     try await store.saveSettings(settings)
     let analyzer = CountingAnalyzer(), contexts = CountingContext()
-    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, contexts: contexts)
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, contexts: contexts, identityRunner: EmptyIdentityRunner())
     await coordinator.run(updateNow: true)
     #expect(try await store.meeting(meeting.id).folderID == launch.id)
     #expect(try await store.context(parent.id)?.overview == "1 meetings")

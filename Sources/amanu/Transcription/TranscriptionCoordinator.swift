@@ -102,7 +102,7 @@ actor TranscriptionCoordinator {
     /// rescan of the root does not, so under /var — which is /private/var —
     /// one session was two entries, and was transcribed and paid for twice.
     private func add(_ dir: URL) {
-        guard !isQueued(dir) else { return }
+        guard !isQueued(dir), SessionState.value(dir, SessionState.Key.transcriptionRemoved) as? Bool != true else { return }
         queue.append(dir)
     }
 
@@ -159,6 +159,7 @@ actor TranscriptionCoordinator {
                 (!fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
                     || TranscriptVersions.isRequested($0))
                     && !TranscriptionFailurePolicy.hasGivenUp(on: $0)
+                    && SessionState.value($0, SessionState.Key.transcriptionRemoved) as? Bool != true
                     // A session another process is already transcribing is not
                     // pending, it is in progress somewhere else. Queueing it
                     // would be refused at the claim anyway; leaving it out is
@@ -181,6 +182,7 @@ actor TranscriptionCoordinator {
     private func drain() async {
         while !queue.isEmpty {
             let dir = queue.removeFirst()
+            guard SessionState.value(dir, SessionState.Key.transcriptionRemoved) as? Bool != true else { continue }
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 try await transcribeAndAnnounce(dir)
@@ -194,6 +196,8 @@ actor TranscriptionCoordinator {
             } catch is AlreadyTranscribed {
                 // Somebody finished it while it waited here — nothing to do,
                 // and nothing to announce twice.
+            } catch is RemovedFromQueue {
+                // Removal keeps the audio and prevents background rediscovery.
             } catch let held as Config.Unreadable {
                 // Not this session's failure either, and not only this one's:
                 // everything behind it would be held for the same reason. The
@@ -223,6 +227,7 @@ actor TranscriptionCoordinator {
         idleWaiters = []
         for waiter in waiters { waiter.resume() }
     }
+    private struct RemovedFromQueue: Error {}
 
     /// Return once nothing is being transcribed: at once when the queue is
     /// idle, otherwise when the drain running now — and any it runs into —
@@ -353,6 +358,7 @@ actor TranscriptionCoordinator {
         // the folder back as surely as the success does.
         try SessionClaim.acquire(dir, stage: .transcribe)
         defer { SessionClaim.release(dir) }
+        guard SessionState.value(dir, SessionState.Key.transcriptionRemoved) as? Bool != true else { throw RemovedFromQueue() }
         // Asked again now that the folder is ours. A session can wait in the
         // queue while somebody else — `jottie process`, another entry for the
         // same folder — transcribes it, and the claim is what makes the
@@ -363,6 +369,7 @@ actor TranscriptionCoordinator {
             throw AlreadyTranscribed()
         }
 
+        SessionState.update(dir, with: [SessionState.Key.transcriptionPhase: "model"])
         var meta = try SessionMeta.read(from: dir)
         let engine: TranscriptionEngine
         if let given { engine = given } else { engine = try await engines.engine(for: dir) }
@@ -373,6 +380,7 @@ actor TranscriptionCoordinator {
         defer { cleaned?.removeAudio() }
         if Config.offlineEchoCancellation(),
            let mic = meta.track(for: "me"), let system = meta.track(for: "them") {
+            SessionState.update(dir, with: [SessionState.Key.transcriptionPhase: "echo"])
             if let prepared = try await cancelEcho(in: dir, mic: mic, system: system) {
                 cleaned = prepared
                 audioDirectory = prepared.directory
@@ -385,6 +393,7 @@ actor TranscriptionCoordinator {
             SessionState.update(dir, with: ["audio_echo_cancellation": nil])
         }
 
+        SessionState.update(dir, with: [SessionState.Key.transcriptionPhase: "speech"])
         let voiceContext = try await voiceCapture()
         let voiceCollector: VoiceCaptureCollector? = voiceContext == nil ? nil : VoiceCaptureCollector()
         if voiceCollector != nil, !Config.localSpeakerSeparation() || engine.input != .perTrack {
@@ -445,6 +454,7 @@ actor TranscriptionCoordinator {
             created_at: created.string(from: Date()),
             segments: merged
         )
+        SessionState.update(dir, with: [SessionState.Key.transcriptionPhase: "saving"])
         if let voiceCollector, let voiceContext {
             let voiceSettings = voiceContext.settings
             let (samples, modelID) = await voiceCollector.snapshot()
@@ -458,6 +468,7 @@ actor TranscriptionCoordinator {
         try TranscriptVersions.commit(transcript, to: dir)
         SessionState.update(dir, with: [
             StopHook.key: StopHook.owed,
+            SessionState.Key.transcriptionPhase: nil,
             "transcription_input": engine.input.metadataName,
             "local_speaker_separation": inputs.separateSpeakers && engine.input == .perTrack ? "community-1" : nil,
             "echo_filter": [

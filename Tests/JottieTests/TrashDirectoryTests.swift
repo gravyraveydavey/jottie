@@ -98,16 +98,16 @@ private actor DirectoryRunner: StructuredRunner {
     var prompt = ""
     func run(prompt: String, schema: Data) async throws -> Data {
         self.prompt = prompt
-        return try Codec.encode(Analysis(title: "Design", summary: "Approved the design.", summaryEvidence: [Evidence(segmentID: "s1", quote: "Approved the design.")]))
+        return try Codec.encode(IdentityResolution())
     }
 }
 @Test func directoryContextReachesAnalysisWithoutBecomingSpeakerIdentity() async throws {
     let runner = DirectoryRunner()
     var meeting = Meeting(sourceID: "directory", title: "Design", segments: [Segment(id: "s1", speaker: "remote", text: "Approved the design.")], participants: ["Jamie Chen"])
     meeting.participantContext = [ParticipantIdentity(invitee: "Jamie Chen", employeeID: "1", name: "Jamie Chen", workEmail: nil, jobTitle: "Designer", company: "acme", matchedBy: "unique-name", syncedAt: Date())]
-    _ = try await CodexAnalyzer(runner: runner).analyze(meeting, prompt: Prompts.summary, folders: [])
+    _ = try await SpeakerIdentityService(runner: runner).resolve(meeting)
     let prompt = await runner.prompt
-    #expect(prompt.contains("Designer") && prompt.contains("not proof they spoke"))
+    #expect(prompt.contains("Designer") && prompt.contains("invitee membership alone are insufficient"))
     #expect(meeting.speakerNames.isEmpty)
     let old = try Codec.decode(LibrarySettings.self, from: Data("{}".utf8))
     #expect(!old.bambooEnabled && old.bambooCompany.isEmpty)

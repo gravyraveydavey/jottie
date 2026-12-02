@@ -56,30 +56,89 @@ private func summaryFixture() async throws -> (LibraryStore, Meeting, Meeting, L
     let (store, meeting, other, settings) = try await summaryFixture()
     defer { try? FileManager.default.removeItem(at: store.root) }
     let analyzer = PausedSummaryAnalyzer()
-    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer)
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, identityRunner: EmptyIdentityRunner())
     let task = Task { try await coordinator.regenerate(meeting.id) }
     await analyzer.waitUntilStarted()
     let jobs = try await coordinator.ledger.statuses()
     #expect(jobs.count == 1)
     #expect(jobs.first?.id.hasPrefix("analysis:\(meeting.id):") == true)
     #expect(jobs.first?.state == "running")
-    #expect(try await coordinator.processingProgress() == ProcessingProgress(completed: 0, total: 1))
+    #expect(try await coordinator.processingProgress() == ProcessingProgress(completed: 1, total: 2))
     #expect(try await store.meeting(meeting.id).analysis == meeting.analysis)
     await analyzer.finish()
-    try await task.value
+    _ = try await task.value
     #expect(await analyzer.meetingIDs == [meeting.id])
     #expect(await analyzer.prompts == [settings.summaryPrompt])
     #expect(try await store.meeting(meeting.id).analysis?.promptRevision == settings.analysisRevision)
     #expect(try await store.meeting(other.id).analysis == other.analysis)
     #expect(try await coordinator.ledger.statuses().isEmpty)
-    #expect(try await coordinator.processingProgress() == ProcessingProgress(completed: 1, total: 1))
+    #expect(try await coordinator.processingProgress() == ProcessingProgress(completed: 2, total: 2))
+}
+
+@Test @MainActor func busySummaryRequestsAreQueuedNotRejectedAndCanBeRemoved() async throws {
+    let (store, meeting, other, _) = try await summaryFixture()
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    let analyzer = PausedSummaryAnalyzer()
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, identityRunner: EmptyIdentityRunner())
+    let model = LibraryViewModel(store: store, coordinator: coordinator, account: MicrosoftAccount(),
+        publisher: try GraphPublisher(tokens: MicrosoftAccount(), root: store.root))
+    await model.reload()
+    let active = Task { await model.regenerate(meeting) }
+    await analyzer.waitUntilStarted()
+    await model.regenerate(other)
+    #expect(model.message == "Summary added to the queue.")
+    #expect(model.working && model.isSummarizing(meeting) && !model.isSummarizing(other))
+    let queued = try #require(model.summaryJob(for: other))
+    #expect(queued.state == "pending")
+    #expect(model.summaryActionLabel(for: other) == "Summary queued")
+    // Repeated clicks coalesce to one durable task.
+    #expect(try await coordinator.regenerate(other.id))
+    #expect(try await coordinator.ledger.statuses().count == 2)
+    await model.removeFromQueue(queued)
+    #expect(model.summaryJob(for: other) == nil)
+    await analyzer.finish(); await active.value
+    await coordinator.run(updateNow: true)
+    #expect(await analyzer.meetingIDs == [meeting.id])
+    #expect(try await store.meeting(other.id).analysis == other.analysis)
+    #expect(try await coordinator.ledger.statuses().isEmpty)
+}
+
+@Test func busySummaryRequestRunsAutomaticallyAfterActiveWork() async throws {
+    let (store, meeting, other, settings) = try await summaryFixture()
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    let analyzer = PausedSummaryAnalyzer()
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, identityRunner: EmptyIdentityRunner())
+    let active = Task { try await coordinator.regenerate(meeting.id) }
+    await analyzer.waitUntilStarted()
+    #expect(try await coordinator.regenerate(other.id))
+    await analyzer.finish(); _ = try await active.value
+    await analyzer.waitUntilStarted()
+    #expect(await analyzer.meetingIDs == [meeting.id, other.id])
+    await analyzer.finish()
+    for _ in 0..<200 {
+        if try await store.meeting(other.id).analysis?.promptRevision == settings.analysisRevision { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try await store.meeting(other.id).analysis?.promptRevision == settings.analysisRevision)
+}
+
+@Test @MainActor func summaryActionDistinguishesFirstGenerationFromRegeneration() async throws {
+    let (store, meeting, _, _) = try await summaryFixture()
+    defer { try? FileManager.default.removeItem(at: store.root) }
+    let model = LibraryViewModel(store: store, coordinator: try KnowledgeCoordinator(store: store), account: MicrosoftAccount(),
+        publisher: try GraphPublisher(tokens: MicrosoftAccount(), root: store.root))
+    var fresh = meeting; fresh.analysis = nil; fresh.importedSummary = "Imported meeting notes"
+    #expect(model.summaryActionLabel(for: fresh) == "Generate summary")
+    #expect(model.summaryActionIcon(for: fresh) == "sparkles")
+    #expect(model.summaryActionLabel(for: meeting) == "Regenerate summary")
+    #expect(model.summaryActionIcon(for: meeting) == "arrow.triangle.2.circlepath")
 }
 
 @Test func failedSummaryRegenerationKeepsPreviousSummaryAndCanBeRetriedFromQueue() async throws {
     let (store, meeting, other, settings) = try await summaryFixture()
     defer { try? FileManager.default.removeItem(at: store.root) }
     let analyzer = PausedSummaryAnalyzer()
-    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer)
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, identityRunner: EmptyIdentityRunner())
     let task = Task { try await coordinator.regenerate(meeting.id) }
     await analyzer.waitUntilStarted(); await analyzer.finish(failing: true)
     await #expect(throws: JottieError.self) { try await task.value }
@@ -102,7 +161,7 @@ private func summaryFixture() async throws -> (LibraryStore, Meeting, Meeting, L
     let (store, meeting, other, _) = try await summaryFixture()
     defer { try? FileManager.default.removeItem(at: store.root) }
     let analyzer = PausedSummaryAnalyzer()
-    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer)
+    let coordinator = try KnowledgeCoordinator(store: store, analyzer: analyzer, identityRunner: EmptyIdentityRunner())
     let model = LibraryViewModel(store: store, coordinator: coordinator, account: MicrosoftAccount(),
         publisher: try GraphPublisher(tokens: MicrosoftAccount(), root: store.root))
     await model.reload(); model.select(meeting.id)

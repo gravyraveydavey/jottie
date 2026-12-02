@@ -9,13 +9,18 @@ public actor LibraryStore: MeetingRepository {
     public nonisolated let root: URL
     let readOnly: Bool
     let voiceStorageKey: Data?
-    private var index: DatabaseQueue?
+    var index: DatabaseQueue?
+    var directoryConnection: PeopleDirectory?
+    var projectionInitialized = false
+    var voiceRefreshRevision: String?
+    var voiceRefreshReport: VoiceprintReport?
+    public nonisolated let diagnostics: PerformanceDiagnostics
     public static var defaultRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Jottie", isDirectory: true)
     }
-    public init(root: URL = LibraryStore.defaultRoot, readOnly: Bool = false, voiceStorageKey: Data? = nil) throws {
-        self.root = root; self.readOnly = readOnly; self.voiceStorageKey = voiceStorageKey
+    public init(root: URL = LibraryStore.defaultRoot, readOnly: Bool = false, voiceStorageKey: Data? = nil, diagnostics: PerformanceDiagnostics = .shared) throws {
+        self.root = root; self.readOnly = readOnly; self.voiceStorageKey = voiceStorageKey; self.diagnostics = diagnostics
         if !readOnly {
             try Self.directory(root)
             for name in ["Meetings", "Contexts", "Trash"] { try Self.directory(root.appendingPathComponent(name)) }
@@ -31,15 +36,18 @@ public actor LibraryStore: MeetingRepository {
                 try Self.prepare(queue)
                 index = queue
             } catch {
-                // Only derived data is discarded. Jobs/receipts live elsewhere.
-                for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
-                let queue = try DatabaseQueue(path: path)
-                try Self.prepare(queue); index = queue
+                diagnostics.measure(.projectionUnavailable) { }
+                // Contention, permissions and disk-full are not corruption. Never
+                // unlink a database which another process may still have open.
+                let queue = try DatabaseQueue()
+                try Self.prepare(queue)
+                index = queue
             }
         }
     }
-    private static func prepare(_ queue: DatabaseQueue) throws {
-        try queue.write { db in
+    static func prepare(_ queue: DatabaseQueue) throws {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("search-v1") { db in
             try db.execute(sql: """
                 CREATE VIRTUAL TABLE IF NOT EXISTS meeting_search USING fts5(
                     id UNINDEXED, title, transcript, summary, topics, people, tags, tokenize='unicode61');
@@ -53,6 +61,22 @@ public actor LibraryStore: MeetingRepository {
                 CREATE TABLE IF NOT EXISTS projection_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 """)
         }
+        migrator.registerMigration("browse-v2") { db in
+            try db.execute(sql: """
+                ALTER TABLE meeting_catalog ADD COLUMN overview BLOB;
+                ALTER TABLE meeting_catalog ADD COLUMN stamp TEXT;
+                ALTER TABLE meeting_catalog ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+                DROP INDEX meeting_folder_date;
+                CREATE INDEX meeting_date ON meeting_catalog(started DESC,id ASC);
+                CREATE INDEX meeting_folder_date ON meeting_catalog(folderID,started DESC,id ASC);
+                CREATE INDEX action_meeting ON action_catalog(meetingID);
+                CREATE TABLE projection_files(path TEXT PRIMARY KEY,stamp TEXT NOT NULL);
+                DELETE FROM meeting_search; DELETE FROM meeting_catalog;
+                DELETE FROM tag_catalog; DELETE FROM action_catalog;
+                DELETE FROM projection_meta;
+                """)
+        }
+        try migrator.migrate(queue)
     }
     public static func directory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
@@ -61,10 +85,10 @@ public actor LibraryStore: MeetingRepository {
     public nonisolated func meetingDirectory(_ id: UUID) -> URL {
         root.appendingPathComponent("Meetings").appendingPathComponent(id.uuidString)
     }
-    private func read<T: Decodable>(_ type: T.Type, _ url: URL) throws -> T {
+    func read<T: Decodable>(_ type: T.Type, _ url: URL) throws -> T {
         try Codec.decode(type, from: Data(contentsOf: url))
     }
-    private func write<T: Encodable>(_ value: T, _ url: URL) throws {
+    func write<T: Encodable>(_ value: T, _ url: URL) throws {
         try Codec.encode(value).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
@@ -73,11 +97,15 @@ public actor LibraryStore: MeetingRepository {
         let descriptor = open(root.appendingPathComponent(".library.lock").path, O_CREAT | O_RDWR, 0o600)
         guard descriptor >= 0 else { throw JottieError.unavailable("Cannot lock the library.") }
         defer { close(descriptor) }
+        let waiting = diagnostics.begin(.lockWait)
         guard flock(descriptor, LOCK_EX) == 0 else { throw JottieError.unavailable("Cannot lock the library.") }
-        defer { flock(descriptor, LOCK_UN) }
+        diagnostics.end(waiting)
+        let held = diagnostics.begin(.lockHeld)
+        defer { diagnostics.end(held); flock(descriptor, LOCK_UN) }
         return try work()
     }
     public func meetings() throws -> [Meeting] {
+        let span = diagnostics.begin(.meetingScan); defer { diagnostics.end(span) }
         let directory = root.appendingPathComponent("Meetings")
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
@@ -88,7 +116,7 @@ public actor LibraryStore: MeetingRepository {
         }.sorted { $0.startedAt == $1.startedAt ? $0.id.uuidString < $1.id.uuidString : $0.startedAt > $1.startedAt }
     }
     public func meeting(_ id: UUID) throws -> Meeting {
-        try read(Meeting.self, meetingDirectory(id).appendingPathComponent("meeting.json"))
+        try diagnostics.measure(.meetingRead) { try read(Meeting.self, meetingDirectory(id).appendingPathComponent("meeting.json")) }
     }
     public func folders() throws -> [Folder] {
         let path = root.appendingPathComponent("folders.json")
@@ -108,20 +136,23 @@ public actor LibraryStore: MeetingRepository {
             throw JottieError.invalid("Use a nonempty Teams notice of at most \(TeamsAnnouncementSettings.messageLimit) characters when announcements are enabled.")
         }
         guard settings.voiceTuning.isValid else { throw JottieError.invalid("Voice tuning values are outside the supported ranges.") }
-        guard (1...10080).contains(settings.refreshMinutes), settings.summaryPrompt.utf8.count <= 100_000,
+        guard settings.microphoneOwnerName.count <= 200,
+              settings.microphoneUsage != .personal || !settings.microphoneOwnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw JottieError.invalid("Enter your name before confirming a personal microphone.")
+        }
+        guard (180...10080).contains(settings.refreshMinutes), settings.summaryPrompt.utf8.count <= 100_000,
               !settings.summaryPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               settings.folderContextPrompt.utf8.count <= 100_000,
               !settings.folderContextPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               LibrarySettings.efforts.contains(settings.codexEffort),
               settings.codexModel.isEmpty || settings.codexModel.range(of: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$", options: .regularExpression) != nil
-        else { throw JottieError.invalid("Use nonempty prompts, a valid model ID and effort, and an interval of 1–10080 minutes.") }
+        else { throw JottieError.invalid("Use nonempty prompts, a valid model ID and effort, and an interval of 180–10080 minutes.") }
         try locked {
             var settings = settings
             let previous = try self.settings()
             if settings.microsoftClientID != previous.microsoftClientID || settings.microsoftTenantID != previous.microsoftTenantID {
                 settings.teamsAnnouncement.accountID = ""
             }
-
             if settings.voiceLearningEnabled {
                 guard settings.bambooEnabled, !settings.bambooCompany.isEmpty else { throw JottieError.invalid("Connect BambooHR before enabling voice learning.") }
                 settings.voiceLearningGeneration = previous.voiceLearningGeneration.isEmpty ? UUID().uuidString : previous.voiceLearningGeneration
@@ -134,6 +165,7 @@ public actor LibraryStore: MeetingRepository {
                 settings.voiceLearningEnabled = false
             }
             try write(settings, root.appendingPathComponent("settings.json"))
+            try invalidateProjection()
         }
     }
     /// Adopt only an explicit Codex choice from this fork's old capture settings.
@@ -151,7 +183,22 @@ public actor LibraryStore: MeetingRepository {
     public func save(_ meeting: Meeting) throws {
         try locked { try commit(meeting) }
     }
+    /// Migrate only this Jottie installation's explicitly configured name.
+    /// It never confirms microphone ownership or enables voice learning.
+    public func migrateMicrophoneName(_ configuredName: String?) throws {
+        try locked {
+            var value = try settings()
+            guard !value.microphoneNameMigrated else { return }
+            if value.microphoneOwnerName.isEmpty, let name = configuredName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.count <= 200 {
+                value.microphoneOwnerName = name
+            }
+            value.microphoneNameMigrated = true
+            try write(value, root.appendingPathComponent("settings.json"))
+            try invalidateProjection()
+        }
+    }
     func commit(_ meeting: Meeting) throws {
+        let span = diagnostics.begin(.canonicalCommit); defer { diagnostics.end(span) }
         var meeting = meeting
         if meeting.analysis != nil || meeting.importedSummary != nil,
            meeting.sourceMetadata?["summaryIdentityRevision"] == nil,
@@ -208,7 +255,7 @@ public actor LibraryStore: MeetingRepository {
         // The one commit marker includes content, assignment, speakers and revision.
         try write(meeting, dir.appendingPathComponent("meeting.json"))
         do { try updateIndex(meeting) }
-        catch { index = nil } // A disposable projection cannot undo a durable content commit.
+        catch { index = nil; projectionInitialized = false } // A disposable projection cannot undo a durable content commit.
     }
     public func saveFolder(_ folder: Folder) throws {
         try locked {
@@ -220,6 +267,7 @@ public actor LibraryStore: MeetingRepository {
             else { throw JottieError.invalid("Folder name or parent is invalid; cycles are not allowed.") }
             all.removeAll { $0.id == folder.id }; all.append(folder)
             try write(all, root.appendingPathComponent("folders.json"))
+            try invalidateProjection()
         }
     }
     public func deleteFolder(_ id: UUID) throws {
@@ -230,6 +278,7 @@ public actor LibraryStore: MeetingRepository {
             else { throw JottieError.invalid("Move this folder's meetings and subfolders first.") }
             all.removeAll { $0.id == id }
             try write(all, root.appendingPathComponent("folders.json"))
+            try invalidateProjection()
         }
     }
     public static func descendants(_ id: UUID, in folders: [Folder]) -> Set<UUID> {
@@ -254,7 +303,8 @@ public actor LibraryStore: MeetingRepository {
             }
         }
     }
-    public func setRecordingContext(playback: String?, note: String, meetingID: UUID) throws {
+    public func setRecordingContext(playback: String?, note: String, meetingID: UUID,
+                                    microphoneUsage: MicrophoneUsage? = nil, microphoneOwner: String? = nil) throws {
         guard playback == nil || ["speakers", "headphones", "unknown"].contains(playback!), note.count <= 4000 else {
             throw JottieError.invalid("Unsupported recording context.")
         }
@@ -263,6 +313,11 @@ public actor LibraryStore: MeetingRepository {
             var context = value.recordingContext ?? RecordingContext()
             context.playbackOverride = playback
             context.userNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            context.microphoneUsageOverride = microphoneUsage
+            context.microphoneOwnerOverride = microphoneOwner?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard microphoneUsage != .personal || context.microphoneOwnerOverride?.isEmpty == false || context.microphoneOwnerName?.isEmpty == false else {
+                throw JottieError.invalid("Enter the owner of this personal microphone.")
+            }
             value.recordingContext = context
             try commit(value)
         }
@@ -351,7 +406,8 @@ public actor LibraryStore: MeetingRepository {
                 value.sourceMetadata = value.sourceMetadata ?? [:]
                 value.sourceMetadata?["cleanupNeedsSummary"] = "true"
                 // Manual identities and separately sourced acoustic identities survive text cleanup.
-                value.speakerAttributions = value.speakerAttributions?.filter { $0.value.method == "manual" || $0.value.method == "voice" }
+                value.speakerAttributions = PreparationIdentity.retainingAfterTextChange(value.speakerAttributions ?? [:], segments: updated, sourceMap: sourceMap)
+                if speakerIDs.isEmpty { let identityRevision = value.summaryIdentityRevision; value.preparation?.identityRevision = identityRevision }
             }
             revision.selectedChangeIDs = changeIDs.sorted(); revision.selectedSpeakerIDs = speakerIDs.sorted()
             value.activeCleanup = revision; value.cleanupDraft = nil
@@ -407,12 +463,14 @@ public actor LibraryStore: MeetingRepository {
         let textChanged = updated != value.segments
         var speakers = value.speakerAttributions ?? [:]
         let originalIDs = Set(value.originalTranscript.map(\.id))
+        let sharedSources = value.sharedReconstructionSourceIDs
         for (id, assignment) in assignments {
             let name = assignment.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let role = assignment.jobTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
             let clean = SpeakerAttribution(name: name, jobTitle: name.isEmpty || role?.isEmpty == true ? nil : role,
                 employeeID: name.isEmpty ? nil : assignment.employeeID, method: "manual")
-            for target in [id] + (value.transcriptSourceSegmentIDs?[id] ?? []) where ids.contains(target) || originalIDs.contains(target) {
+            let sourceIDs = (value.transcriptSourceSegmentIDs?[id] ?? []).filter { !sharedSources.contains($0) }
+            for target in [id] + sourceIDs where ids.contains(target) || originalIDs.contains(target) {
                 speakers[target] = clean
             }
         }
@@ -422,12 +480,13 @@ public actor LibraryStore: MeetingRepository {
             value.segments = updated
             value.transcriptRevision = Codec.hash(try Codec.encode(updated))
             value.analysis = nil
-            speakers = speakers.filter { $0.value.method == "manual" || $0.value.method == "voice" }
+            speakers = PreparationIdentity.retainingAfterTextChange(speakers, segments: updated, sourceMap: value.transcriptSourceSegmentIDs ?? [:])
             value.sourceMetadata = value.sourceMetadata ?? [:]
             value.sourceMetadata?["cleanupNeedsSummary"] = "true"
             value.sourceMetadata?["transcriptManuallyEdited"] = "true"
         }
         value.speakerAttributions = speakers.isEmpty ? nil : speakers
+        if textChanged && assignments.isEmpty { let identityRevision = value.summaryIdentityRevision; value.preparation?.identityRevision = identityRevision }
         value.cleanupDraft = nil
         try commit(value)
     }
@@ -440,7 +499,8 @@ public actor LibraryStore: MeetingRepository {
             value.cleanupOriginalSegments = nil; value.transcriptSourceSegmentIDs = nil; value.activeCleanup = nil; value.cleanupDraft = nil; value.analysis = nil
             value.sourceMetadata = value.sourceMetadata ?? [:]; value.sourceMetadata?["cleanupNeedsSummary"] = "true"
             value.sourceMetadata?["transcriptManuallyEdited"] = nil
-            value.speakerAttributions = value.speakerAttributions?.filter { $0.value.method == "manual" || $0.value.method == "voice" }
+            value.sourceMetadata?["automaticCleanupSuppressed"] = "true"
+            value.speakerAttributions = value.speakerAttributions?.filter { ["manual", "voice", "source"].contains($0.value.method) }
             try commit(value)
         }
     }
@@ -480,7 +540,8 @@ public actor LibraryStore: MeetingRepository {
             guard !segmentIDs.isEmpty, Set(segmentIDs).isSubset(of: ids) else { throw JottieError.invalid("Unknown transcript passage.") }
             var assignments = value.speakerAttributions ?? [:]
             let originalIDs = Set(value.originalTranscript.map(\.id))
-            let targets = Set(segmentIDs.flatMap { [ $0 ] + (value.transcriptSourceSegmentIDs?[$0] ?? []) })
+            let sharedSources = value.sharedReconstructionSourceIDs
+            let targets = Set(segmentIDs).union(segmentIDs.flatMap { value.transcriptSourceSegmentIDs?[$0] ?? [] }.filter { !sharedSources.contains($0) })
             for id in targets where ids.contains(id) || originalIDs.contains(id) {
                 assignments[id] = SpeakerAttribution(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     jobTitle: role, employeeID: employeeID, method: "manual")
@@ -530,7 +591,9 @@ public actor LibraryStore: MeetingRepository {
             let identityBasis = identityRevision ?? value.summaryIdentityRevision
             value.sourceMetadata = value.sourceMetadata ?? [:]
             value.sourceMetadata?["summaryIdentityRevision"] = identityBasis
-            value = SpeakerReconciliation.applying(revision, to: value)
+            if revision.analysis.speakerCandidates?.isEmpty == false {
+                value = SpeakerReconciliation.applying(revision, to: value)
+            }
             value.analysis = revision
             value.sourceMetadata?["cleanupNeedsSummary"] = nil
             if !value.manuallyFiled {
@@ -545,7 +608,7 @@ public actor LibraryStore: MeetingRepository {
         }
     }
     private struct TrashReceipt: Codable { var trashedAt: Date }
-    private func retiredSources() throws -> Set<String> {
+    func retiredSources() throws -> Set<String> {
         let file = root.appendingPathComponent("retired-sources.json")
         return FileManager.default.fileExists(atPath: file.path) ? try read(Set<String>.self, file) : []
     }
@@ -605,12 +668,13 @@ public actor LibraryStore: MeetingRepository {
                 try write(TrashReceipt(trashedAt: now), meetingDirectory(id).appendingPathComponent("trash.json"))
                 try FileManager.default.moveItem(at: meetingDirectory(id), to: destination)
                 try index?.write { db in
-                    try db.execute(sql: "DELETE FROM meeting_search WHERE id = ?", arguments: [id.uuidString])
+                    try db.execute(sql: "DELETE FROM meeting_search WHERE rowid = (SELECT rowid FROM meeting_catalog WHERE id=?)", arguments: [id.uuidString])
                     try db.execute(sql: "DELETE FROM meeting_catalog WHERE id = ?", arguments: [id.uuidString])
                     try db.execute(sql: "DELETE FROM tag_catalog WHERE meetingID = ?", arguments: [id.uuidString])
                     try db.execute(sql: "DELETE FROM action_catalog WHERE meetingID = ?", arguments: [id.uuidString])
                 }
             }
+            try invalidateProjection()
         }
     }
     public func restoreTrash(_ entryID: String) throws {
@@ -636,159 +700,32 @@ public actor LibraryStore: MeetingRepository {
                 try VoiceEvidenceStorage(root: root, testKey: voiceStorageKey).remove(item.meeting.sourceID)
                 try FileManager.default.removeItem(at: root.appendingPathComponent("Trash").appendingPathComponent(item.id))
             }
+            if !expired.isEmpty { try invalidateProjection() }
             return expired.count
         }
     }
     private func updateIndex(_ meeting: Meeting) throws {
+        let span = diagnostics.begin(.projectionWrite); defer { diagnostics.end(span) }
         guard !readOnly else { return }
-        try index?.write { db in try Self.indexMeeting(meeting, db: db) }
-    }
-    private static func indexMeeting(_ meeting: Meeting, db: Database) throws {
-            try db.execute(sql: "DELETE FROM meeting_search WHERE id = ?", arguments: [meeting.id.uuidString])
-            let a = meeting.analysis?.analysis
-            try db.execute(sql: "INSERT INTO meeting_search(id,title,transcript,summary,topics,people,tags) VALUES (?,?,?,?,?,?,?)",
-                arguments: [meeting.id.uuidString, meeting.displayTitle, meeting.transcript, a?.summary ?? meeting.importedSummary ?? "",
-                            a?.topics.joined(separator: " ") ?? "", (meeting.participants + Array(meeting.speakerNames.values)).joined(separator: " "),
-                            a?.tags.joined(separator: " ") ?? ""])
-            try db.execute(sql: "INSERT OR REPLACE INTO meeting_catalog(id,folderID,started) VALUES(?,?,?)",
-                           arguments: [meeting.id.uuidString, meeting.folderID?.uuidString, meeting.startedAt.timeIntervalSince1970])
-            try db.execute(sql: "DELETE FROM tag_catalog WHERE meetingID=?", arguments: [meeting.id.uuidString])
-            for tag in Set(a?.tags ?? []) {
-                try db.execute(sql: "INSERT OR IGNORE INTO tag_catalog(meetingID,tag) VALUES(?,?)",
-                               arguments: [meeting.id.uuidString, normalise(tag)])
-            }
-            try db.execute(sql: "DELETE FROM action_catalog WHERE meetingID=?", arguments: [meeting.id.uuidString])
-            for action in a?.actions ?? [] {
-                try db.execute(sql: "INSERT INTO action_catalog(id,meetingID,text,status,owner,dueDate) VALUES(?,?,?,?,?,?)",
-                               arguments: [action.id, meeting.id.uuidString, action.text, action.status, action.owner, action.dueDate])
-            }
-    }
-    public func rebuildIndex() throws {
-        try locked {
-            if index == nil {
-                // Keep serving canonical files even if the disk cache became unusable.
-                let memory = try DatabaseQueue()
-                try Self.prepare(memory)
-                index = memory
-            }
-            let all = try meetings(), tree = try folders()
-            for meeting in all {
-                let directory = meetingDirectory(meeting.id)
-                for (name, data) in [("transcript.json", try Codec.encode(meeting.segments)),
-                                     ("transcript.md", Data(meeting.transcript.utf8)), ("meeting.md", Data(meeting.markdown.utf8))] {
-                    let path = directory.appendingPathComponent(name)
-                    if (try? Data(contentsOf: path)) != data { try data.write(to: path, options: .atomic) }
-                }
-            }
-            let fingerprint = try projectionFingerprint()
-            let contexts = try tree.compactMap { try context($0.id) }
-            try index?.write { db in
-                try db.execute(sql: "DELETE FROM meeting_search; DELETE FROM meeting_catalog; DELETE FROM tag_catalog; DELETE FROM action_catalog; DELETE FROM folder_catalog; DELETE FROM context_search;")
-                for meeting in all { try Self.indexMeeting(meeting, db: db) }
-                for folder in tree {
-                    try db.execute(sql: "INSERT INTO folder_catalog(id,parentID,name,aliases) VALUES(?,?,?,?)",
-                                   arguments: [folder.id.uuidString, folder.parentID?.uuidString, folder.name, folder.aliases.joined(separator: " ")])
-                }
-                for context in contexts {
-                    try db.execute(sql: "INSERT INTO context_search(folderID,content) VALUES(?,?)", arguments: [context.folderID.uuidString, context.markdown])
-                }
-                try db.execute(sql: "INSERT OR REPLACE INTO projection_meta(key,value) VALUES('revision',?)", arguments: [fingerprint])
-            }
+        let stamp = Self.meetingStamp(meetingDirectory(meeting.id))
+        try index?.write { db in
+            try Self.indexMeeting(meeting, stamp: stamp, db: db)
+            try Self.advanceProjection(db)
         }
     }
-    public func reconcile() throws {
-        if !readOnly {
-            try locked {
-                try repairStoredDocumentTurns()
-                for meeting in try meetings() where (meeting.analysis?.analysis.tags.count ?? 0) > 10 { try commit(meeting) }
-            }
-        }
-        let current = try projectionFingerprint()
-        let indexed = try? index?.read { db in try String.fetchOne(db, sql: "SELECT value FROM projection_meta WHERE key='revision'") }
-        if current != indexed { try rebuildIndex() }
-    }
-    private func projectionFingerprint() throws -> String {
-        var paths = [root.appendingPathComponent("folders.json")]
-        for directory in ["Meetings", "Contexts"] {
-            let base = root.appendingPathComponent(directory)
-            if let children = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                paths += children.filter { UUID(uuidString: $0.lastPathComponent) != nil }
-                    .flatMap { child in
-                        (directory == "Meetings" ? ["meeting.json", "transcript.json", "transcript.md", "meeting.md"] : ["current.json"])
-                            .map { child.appendingPathComponent($0) }
-                    }
-            }
-        }
-        let entries = paths.sorted { $0.path < $1.path }.compactMap { path -> String? in
-            guard let values = try? path.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
-            return "\(path.path):\(values.fileSize ?? 0):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-        }
-        return Codec.hash(entries.joined(separator: "\n"))
-    }
+    public func rebuildIndex() throws { try reconcileProjection(force: true) }
+    public func reconcile() throws { try reconcileProjection() }
     public func search(_ query: SearchQuery) throws -> [SearchHit] {
-        let allFolders = try folders()
-        let ids = query.folderID.map { query.includeDescendants ? Self.descendants($0, in: allFolders) : [$0] }
-        let starredIDs = query.starredOnly ? try meetings().filter { $0.starred == true }.map(\.id.uuidString) : []
-        if query.starredOnly && starredIDs.isEmpty { return [] }
-        let terms = query.text.split(whereSeparator: \.isWhitespace).map(String.init)
-        let fingerprint = try projectionFingerprint()
-        let projected = try? index?.read { db in try String.fetchOne(db, sql: "SELECT value FROM projection_meta WHERE key='revision'") }
-        if let index, projected == fingerprint {
+        if try ensureProjection(checkExternalChanges: true) {
             do {
-                var sql = "SELECT m.id, '' AS excerpt FROM meeting_catalog m"
-                var predicates: [String] = []
-                var arguments: [DatabaseValue] = []
-                if !terms.isEmpty {
-                    sql = "SELECT m.id, snippet(meeting_search,-1,'','', ' … ',24) AS excerpt FROM meeting_catalog m JOIN meeting_search ON meeting_search.id=m.id"
-                    predicates.append("meeting_search MATCH ?")
-                    arguments.append(terms.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " AND ").databaseValue)
+                return try projectedHits(query).map { row in
+                    let value = try meeting(UUID(uuidString: row["id"])!)
+                    let excerpt: String = row["excerpt"]
+                    return SearchHit(meeting: value, snippet: excerpt.isEmpty ? MeetingOverview(value).excerpt : excerpt)
                 }
-                if query.inbox { predicates.append("m.folderID IS NULL") }
-                if query.starredOnly {
-                    predicates.append("m.id IN (\(Array(repeating: "?", count: starredIDs.count).joined(separator: ",")))")
-                    arguments += starredIDs.map(\.databaseValue)
-                }
-                if let ids {
-                    let values = ids.map(\.uuidString).sorted()
-                    predicates.append("m.folderID IN (\(Array(repeating: "?", count: values.count).joined(separator: ",")))")
-                    arguments += values.map(\.databaseValue)
-                }
-                if let tag = query.tag {
-                    predicates.append("EXISTS(SELECT 1 FROM tag_catalog t WHERE t.meetingID=m.id AND t.tag=?)")
-                    arguments.append(Self.normalise(tag).databaseValue)
-                }
-                if let after = query.after { predicates.append("m.started >= ?"); arguments.append(after.timeIntervalSince1970.databaseValue) }
-                if let before = query.before { predicates.append("m.started <= ?"); arguments.append(before.timeIntervalSince1970.databaseValue) }
-                if !predicates.isEmpty { sql += " WHERE " + predicates.joined(separator: " AND ") }
-                sql += " ORDER BY m.started " + (query.oldestFirst ? "ASC" : "DESC") + ",m.id LIMIT ? OFFSET ?"
-                arguments += [min(100, max(1, query.limit)).databaseValue, max(0, query.offset).databaseValue]
-                let statement = sql, bindings = StatementArguments(arguments)
-                let result = try index.read { db in try Row.fetchAll(db, sql: statement, arguments: bindings) }
-                return try result.compactMap { row in
-                    guard let id = UUID(uuidString: row["id"]), FileManager.default.fileExists(atPath: meetingDirectory(id).appendingPathComponent("meeting.json").path) else { return nil }
-                    let value = try meeting(id)
-                    let snippet: String = row["excerpt"]
-                    return SearchHit(meeting: value, snippet: snippet.isEmpty ? String((value.analysis?.analysis.summary ?? value.transcript).prefix(240)) : snippet)
-                }
-            } catch {
-                // Canonical files stay usable if the disposable index develops a bad page.
-            }
+            } catch { diagnostics.measure(.projectionSQLFailure) { } }
         }
-        let matches = try meetings().filter { meeting in
-            if query.inbox && meeting.folderID != nil { return false }
-            if query.starredOnly && meeting.starred != true { return false }
-            if let ids, !ids.contains(meeting.folderID ?? UUID()) { return false }
-            if let tag = query.tag, !(meeting.analysis?.analysis.tags ?? []).contains(where: { Self.normalise($0) == Self.normalise(tag) }) { return false }
-            if let after = query.after, meeting.startedAt < after { return false }
-            if let before = query.before, meeting.startedAt > before { return false }
-            return terms.allSatisfy { meeting.markdown.localizedStandardContains($0) }
-        }
-        return matches.sorted {
-            if $0.startedAt == $1.startedAt { return $0.id.uuidString < $1.id.uuidString }
-            return query.oldestFirst ? $0.startedAt < $1.startedAt : $0.startedAt > $1.startedAt
-        }.dropFirst(max(0, query.offset)).prefix(min(100, max(1, query.limit))).map {
-            SearchHit(meeting: $0, snippet: String(($0.analysis?.analysis.summary ?? $0.importedSummary ?? $0.transcript).prefix(240)))
-        }
+        return try canonicalSearch(query)
     }
     public func context(_ folderID: UUID) throws -> FolderContext? {
         let path = root.appendingPathComponent("Contexts/\(folderID.uuidString)/current.json")
@@ -797,8 +734,9 @@ public actor LibraryStore: MeetingRepository {
     }
     public static func contextFingerprint(folder: Folder, folders: [Folder], meetings: [Meeting], settings: LibrarySettings = LibrarySettings()) -> String {
         let subtree = descendants(folder.id, in: folders)
-        let parts = meetings.filter { $0.folderID.map(subtree.contains) == true }.map {
-            "\($0.id):\($0.transcriptRevision):\($0.analysis?.id ?? "pending")"
+        let parts = meetings.compactMap { meeting -> String? in
+            guard meeting.folderID.map(subtree.contains) == true, let analysis = meeting.analysis else { return nil }
+            return "\(meeting.id):\(meeting.transcriptRevision):\(analysis.id)"
         }.sorted()
         let tree = folders.filter { subtree.contains($0.id) }.sorted { $0.id.uuidString < $1.id.uuidString }
         return Codec.hash("folder-context-v2\n" + settings.contextRevision + parts.joined(separator: "\n") + ((try? String(decoding: Codec.encode(tree), as: UTF8.self)) ?? ""))
@@ -814,6 +752,7 @@ public actor LibraryStore: MeetingRepository {
             try write(context, dir.appendingPathComponent("History/\(context.inputRevision).json"))
             try Data(context.markdown.utf8).write(to: dir.appendingPathComponent("context.md"), options: .atomic)
             try write(context, dir.appendingPathComponent("current.json"))
+            try invalidateProjection()
         }
     }
     public func export(_ ids: [UUID], to destination: URL) throws {
@@ -856,6 +795,7 @@ public actor LibraryStore: MeetingRepository {
                                 "recordingApp": meta["app"] as? String, "trigger": meta["trigger"] as? String,
                                 "speakerSeparation": meta["local_speaker_separation"] as? String,
                                 "transcriptSHA256": Codec.hash(data)].compactMapValues { $0 }
+        value.sourceMetadata?["backgroundCleanupRevision"] = value.transcriptRevision
         if let context = meta["recording_context"], let data = try? JSONSerialization.data(withJSONObject: context) {
             value.recordingContext = try? Codec.decode(RecordingContext.self, from: data)
         }
@@ -882,12 +822,8 @@ public actor LibraryStore: MeetingRepository {
            let speakers = names["speakers"] as? [String: [String: Any]] {
             value.speakerNames = speakers.compactMapValues { $0["name"] as? String }
         }
-        if let name = defaultSpeakerName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-           value.segments.contains(where: { $0.speaker == "me" }), value.speakerNames["me"]?.isEmpty != false {
-            value.speakerNames["me"] = name
-        }
-
-        if try settings().voiceLearningEnabled { value.speakerNames.removeValue(forKey: "me") }
+        // Track ownership is captured explicitly with the recording. A configured
+        // account name alone cannot identify everyone using a shared microphone.
 
         return try locked {
             guard try !retiredSources().contains(sourceID) else { throw JottieError.conflict("This source is in Jottie Trash or was deleted.") }
@@ -919,6 +855,8 @@ public actor LibraryStore: MeetingRepository {
                 if var context = value.recordingContext {
                     context.playbackOverride = existing.recordingContext?.playbackOverride
                     context.userNote = existing.recordingContext?.userNote
+                    context.microphoneUsageOverride = existing.recordingContext?.microphoneUsageOverride
+                    context.microphoneOwnerOverride = existing.recordingContext?.microphoneOwnerOverride
                     if existing.recordingContext != context { existing.recordingContext = context; changed = true }
                 }
                 if existing.calendarContextManuallySet != true, value.calendarContext != nil || !value.participants.isEmpty {
@@ -926,10 +864,13 @@ public actor LibraryStore: MeetingRepository {
                     if let context = value.calendarContext, existing.calendarContext != context { existing.calendarContext = context; changed = true }
                 }
                 if existing.importedSummary == nil && value.importedSummary != nil { existing.importedSummary = value.importedSummary; changed = true }
+                let owned = PreparationIdentity.applyingMicrophoneSetup(to: existing)
+                if owned.speakerAttributions != existing.speakerAttributions || owned.voiceSuggestions != existing.voiceSuggestions { existing = owned; changed = true }
                 if changed { try commit(existing) }
                 return existing
             }
             try keepOriginal(value.id)
+            value = PreparationIdentity.applyingMicrophoneSetup(to: value)
             try commit(value)
             return value
         }
@@ -964,6 +905,7 @@ public actor LibraryStore: MeetingRepository {
                     metadata["documentSHA256"] = document.digest
                     metadata["importFormat"] = url.pathExtension.lowercased()
                     metadata["documentParserRevision"] = DocumentSpeakerTurns.revision
+                    metadata["backgroundCleanupRevision"] = value.transcriptRevision
                     if let parsed { metadata["documentPreamble"] = parsed.preamble }
                     value.sourceMetadata = metadata
                     let history = meetingDirectory(value.id).appendingPathComponent("SourceTextHistory")
@@ -981,8 +923,9 @@ public actor LibraryStore: MeetingRepository {
     /// Upgrades the old single-passage projection from already retained text.
     /// Never reaches Downloads, contacts a model or guesses how to redistribute
     /// user corrections across newly split passages.
-    private func repairStoredDocumentTurns() throws {
-        for var value in try meetings() {
+    func repairStoredDocumentTurns(_ meetings: [Meeting]) throws -> Bool {
+        var repaired = false
+        for var value in meetings {
             guard value.sourceMetadata?["documentParserRevision"] != DocumentSpeakerTurns.revision,
                   let digest = value.sourceMetadata?["documentSHA256"], digest.count == 64, digest.allSatisfy(\.isHexDigit),
                   value.segments.count == 1, value.segments[0].speaker == "unknown",
@@ -997,8 +940,9 @@ public actor LibraryStore: MeetingRepository {
             value.sourceMetadata?["documentParserRevision"] = DocumentSpeakerTurns.revision
             value.sourceMetadata?["documentPreamble"] = parsed.preamble
             if let started = parsed.startedAt { value.startedAt = started }
-            try commit(value)
+            try commit(value); repaired = true
         }
+        return repaired
     }
     private func replaceDocumentSegments(in value: inout Meeting, with segments: [Segment]) throws {
         let revision = Codec.hash(try Codec.encode(segments))

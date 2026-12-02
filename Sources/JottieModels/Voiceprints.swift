@@ -71,7 +71,7 @@ public struct VoiceMatch: Codable, Sendable, Equatable {
     }
 }
 
-public struct VoiceprintReport: Sendable {
+public struct VoiceprintReport: Sendable, Equatable {
     public var usableWindows: [UUID: Int] = [:]
     public var diagnostics: [UUID: [VoiceDiagnostic]] = [:]
     public var captureTuning: [UUID: VoiceTuning] = [:]

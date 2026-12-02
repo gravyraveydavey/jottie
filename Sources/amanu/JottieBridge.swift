@@ -40,7 +40,13 @@ import JottieMCP
             let store = try LibraryStore(root: libraryRoot)
             let account = MicrosoftAccount()
             let publisher = try GraphPublisher(tokens: account, root: libraryRoot)
-            let coordinator = try KnowledgeCoordinator(store: store, publisher: publisher, defaultSpeakerName: { SpeakerNamer.ownerName()?.name })
+            let calendar = CalendarWatcher()
+            let coordinator = try KnowledgeCoordinator(store: store, publisher: publisher, captureCalendar: { date in
+                await MainActor.run {
+                    guard Config.useCalendar(), let event = calendar.bestMatch(for: date), event.looksLikeCall else { return nil }
+                    return event.context
+                }
+            }, defaultSpeakerName: { SpeakerNamer.ownerName()?.name })
             let model = LibraryViewModel(store: store, coordinator: coordinator, account: account, publisher: publisher)
             let teamsAnnouncer = TeamsAnnouncer(tokens: account, ledger: try TeamsNoticeLedger(root: libraryRoot))
             teamsNotices = TeamsAnnouncementCoordinator(announcer: teamsAnnouncer, loadSettings: {
@@ -66,6 +72,7 @@ import JottieMCP
             model.onDismissTeamsNotice = { [weak self] in self?.capture.teamsNotice = nil; self?.publishCapture() }
             model.onCopyTeamsNotice = { [weak self] in self?.teamsNotices?.useManualNotice() }
             model.onImportMedia = onImportMedia; model.onRetryTranscription = onRetryTranscription
+            model.onRemoveTranscription = { id in try CaptureQueueSnapshot.remove(id, in: root) }
             let nativeSettings = NativeCaptureSettings(isBusy: { [weak model] in
                 model?.capture.isRecording == true || model?.capture.transcription != nil
             })
@@ -77,7 +84,10 @@ import JottieMCP
             let backend = legacySummary?["backend"] as? String
             let enabled = legacySummary?["enabled"] as? Bool
             Task {
-                do { try await store.migrateLegacyCodexPreference(backend: backend, enabled: enabled) }
+                do {
+                    try await store.migrateLegacyCodexPreference(backend: backend, enabled: enabled)
+                    try await store.migrateMicrophoneName(Config.userName())
+                }
                 catch { model.message = error.localizedDescription }
                 await model.reload(); model.configurePublisher()
                 if !SetupState.isPending { window?.show() }
@@ -93,7 +103,7 @@ import JottieMCP
     }
     private func publishCapture() {
         if let captureRoot { capture.transcriptionItems = CaptureQueueSnapshot.items(in: captureRoot) }
-        window?.model.capture = capture
+        if window?.model.capture != capture { window?.model.capture = capture }
     }
     func chooseImport() -> Bool {
         guard let window else { return false }
@@ -179,7 +189,7 @@ import JottieMCP
         do {
             let settings = try await store.settings()
             guard settings.bambooEnabled, let company = try? BambooHR.company(settings.bambooCompany) else { return }
-            let directory = try PeopleDirectory(root: store.root)
+            let directory = try await store.peopleDirectory()
             let snapshot = try await directory.snapshot(company: company)
             // Background networking starts only after an explicit successful directory connection.
             guard let synced = snapshot.syncedAt, Date().timeIntervalSince(synced) >= 86400 else { return }
@@ -201,6 +211,7 @@ import JottieMCP
                 store = try LibraryStore(root: Home.current.url.appendingPathComponent("Library/Application Support/Jottie"))
             }
             _ = try await store.importAmanu(dir, defaultSpeakerName: SpeakerNamer.ownerName()?.name)
+            await window?.model.reload()
             schedule()
         } catch { errorMessage = error.localizedDescription }
     }

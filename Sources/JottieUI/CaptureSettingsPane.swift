@@ -57,7 +57,7 @@ public struct CaptureModelItem: Identifiable {
         guard !modelsOnly else { return [] }
         return controller.sections.compactMap { section in
             let fields = section.fields.filter {
-                CaptureSettingsArea.area(for: $0.id) == area && (advanced || !CaptureSettingsArea.isAdvanced($0.id))
+                $0.id != "user_name" && CaptureSettingsArea.area(for: $0.id) == area && (advanced || !CaptureSettingsArea.isAdvanced($0.id))
             }
             let title: String
             if area == .calendar { title = "Calendar behaviour" }
