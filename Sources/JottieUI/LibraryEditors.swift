@@ -393,6 +393,8 @@ import JottieKnowledge
             }.overlay { RoundedRectangle(cornerRadius: 10).stroke(JottieStyle.border, lineWidth: 1) }
             description("If Codex's connection window only offers Server URL or Tunnel, paste the copied configuration into Codex Settings → Configuration → config.toml. Jottie does not expose an HTTP endpoint or create a tunnel.")
             Button { model.copyMCPConfig() } label: { Label("Copy Codex MCP configuration", systemImage: "square.on.square") }
+            description("Meeting edits are optional. The editing connection can import a transcript, replace a meeting's transcript with retained history, and attach a calendar invitation. It does not run AI or publish content. Restart the Jottie connection in Codex after changing configuration.")
+            Button { model.copyMCPConfig(allowWrites: true) } label: { Label("Copy configuration with meeting edits", systemImage: "square.on.square") }
         }
     }
     private func mcpRow(_ label: String, _ value: String) -> some View {

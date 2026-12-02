@@ -273,15 +273,17 @@ struct CodexCommand: ParsableCommand {
 }
 
 struct MCPCommand: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "mcp", abstract: "Read-only local meeting memory.", subcommands: [MCPServe.self])
+    static let configuration = CommandConfiguration(commandName: "mcp", abstract: "Local meeting memory with optional meeting edits.", subcommands: [MCPServe.self])
 }
 struct MCPServe: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "serve", abstract: "Serve Jottie MCP over stdio without starting the GUI.")
     @Option(name: .long, help: "Library directory, defaulting to Application Support/Jottie.")
     var library: String?
+    @Flag(name: .long, help: "Enable transcript import/replacement and calendar assignment. Defaults to read-only.")
+    var allowWrites = false
     func run() throws {
         let root = library.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? LibraryStore.defaultRoot
-        let server = try JottieServer(root: root)
+        let server = try JottieServer(root: root, allowWrites: allowWrites)
         Task {
             do { try await server.serve(); Darwin.exit(0) }
             catch {

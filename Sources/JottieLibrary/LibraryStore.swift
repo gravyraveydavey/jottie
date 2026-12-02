@@ -838,7 +838,7 @@ public actor LibraryStore: MeetingRepository {
                 try keepOriginal(existing.id)
                 var changed = false
                 let originalRevision = existing.cleanupOriginalSegments.map { Codec.hash((try? Codec.encode($0)) ?? Data()) }
-                if existing.transcriptRevision != value.transcriptRevision && originalRevision != value.transcriptRevision {
+                if existing.sourceMetadata?["mcpTranscriptReplaced"] != "true", existing.transcriptRevision != value.transcriptRevision && originalRevision != value.transcriptRevision {
                     existing.cleanupOriginalSegments = nil; existing.transcriptSourceSegmentIDs = nil; existing.activeCleanup = nil; existing.cleanupDraft = nil
                     existing.speakerAttributions = existing.speakerAttributions?.filter { id, attribution in
                         attribution.method == "manual" && existing.segments.first(where: { $0.id == id }) == value.segments.first(where: { $0.id == id })
@@ -863,7 +863,7 @@ public actor LibraryStore: MeetingRepository {
                     if existing.participants != value.participants { existing.participants = value.participants; existing.participantContext = nil; changed = true }
                     if let context = value.calendarContext, existing.calendarContext != context { existing.calendarContext = context; changed = true }
                 }
-                if existing.importedSummary == nil && value.importedSummary != nil { existing.importedSummary = value.importedSummary; changed = true }
+                if existing.sourceMetadata?["mcpTranscriptReplaced"] != "true", existing.importedSummary == nil && value.importedSummary != nil { existing.importedSummary = value.importedSummary; changed = true }
                 let owned = PreparationIdentity.applyingMicrophoneSetup(to: existing)
                 if owned.speakerAttributions != existing.speakerAttributions || owned.voiceSuggestions != existing.voiceSuggestions { existing = owned; changed = true }
                 if changed { try commit(existing) }

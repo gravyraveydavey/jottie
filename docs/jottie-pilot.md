@@ -228,3 +228,46 @@ passed. The packaged native stress fixture passed settings/override, preparation
 status, alias reassignment and durable text editing with 2,000 passages and 244
 directory entries. No live provider or publication check was used as validation.
 Jottie is left closed. See [the implementation and recovery contract](processing-pipeline.md).
+
+### MCP meeting repair and Codex compatibility — 13 November 2026
+
+The stdio adapter accepts structured experimental client capabilities from Codex.
+The pinned SDK models these as string values; Jottie ignores unsupported experimental
+values before SDK decoding, without changing standard capabilities or tool arguments.
+
+Connections remain read-only by default. `--allow-writes` exposes transcript import,
+transcript replacement and calendar assignment; Integrations → MCP can copy either
+configuration. Restart the connection in Codex after changing its executable/arguments.
+Imports use a caller-supplied UUID for retry safety. Edits compare the complete meeting
+revision, including metadata, under the existing cross-process library lock.
+
+Transcript replacement retains the combined original, source Markdown and complete
+pre-edit meeting snapshots. It preserves the meeting UUID and logical filing, clears
+obsolete summaries and passage/voice assignments, and pauses automatic analysis until
+explicit summary generation. Capture rediscovery cannot overwrite an MCP replacement
+or reinstate its obsolete imported summary. A timestamp offset supports correcting
+split recordings without inventing passage end times or speaker identities.
+
+Calendar lookup uses only selected calendars and existing macOS permissions, with no
+permission prompt from MCP. Assignment uses an invitation returned on the same
+connection or a verified connected-calendar snapshot for a selected calendar. It
+stores participant context separately from speakers and optionally
+adopts its title/start. No calendar event is modified. MCP edits do not invoke Codex,
+change permissions, enable publishing or contact Microsoft Graph.
+
+Validation: the macOS Jottie suite passed with 188 reported tests and 11 opt-in
+checks skipped. Six new tests cover retained combined records, concurrent GUI
+edits, retry/Trash-safe imports, timestamp shifts, selected-calendar assignment,
+structured Codex handshakes and capture rediscovery. A separate stdio client
+verified initialization with structured capabilities, tool discovery, import/retry,
+replacement, original retention, pagination, connected-calendar snapshots and search
+using only a temporary synthetic library. Default connections rejected writes.
+Live EventKit access was unavailable to the standalone MCP process; a separately
+connected calendar supplied the verified invitations for the requested local repair.
+The main app remained running and its active recording was left intact.
+The final focused MCP run passed all nine tests after the calendar scope check was
+moved inside the library lock. Native UI verification showed both corrected titles,
+12 November calendar times, 79 total meetings and the second transcript beginning
+at 00:42. Codex's configured connection now points at the tested development CLI
+with `--allow-writes`; the existing chat retains its failed client until the user
+restarts that MCP connection in Codex settings.

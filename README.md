@@ -44,7 +44,13 @@ args = ["mcp", "serve"]
 
 For a development executable, use the path returned by `swift build --show-bin-path`, followed by `/jottie`. `jottie mcp serve --library /path/to/library` can read a different library. This process does not start capture, run Codex, sign into Microsoft or write meeting records.
 
-Tools: `search_meetings`, `get_meeting`, `get_transcript`, `list_folders`, `get_folder_context`. Results contain stable meeting/segment IDs and freshness/revision information. Transcript pages and searches accept `cursor` and `limit` (1–100). ChatGPT remote access is a later phase.
+Read tools: `search_meetings`, `get_meeting`, `get_transcript`, `list_folders`, `get_folder_context`, `list_calendar_events`. Results contain stable meeting/segment IDs and freshness/revision information. Transcript pages, calendar listings and searches accept `cursor` and `limit` (1–100). Calendar lookup uses only selected calendars and existing macOS permission; MCP never prompts for calendar access. ChatGPT remote access is a later phase.
+
+Add `--allow-writes` to the arguments, or copy **configuration with meeting edits** from Jottie, to expose `import_transcript`, `replace_transcript` and `set_meeting_calendar`. Restart the connection in Codex after updating it. Existing configurations stay read-only.
+
+Supply Markdown text, not a filesystem path. Import takes a caller-generated UUID `requestID`, title and ISO8601 `startedAt`; retrying the same request cannot duplicate or overwrite a meeting. Replacement takes `meetingID` and the latest `meetingRevision` returned by `get_meeting` as `expectedRevision`. It keeps the meeting ID and filing, retains the original transcript and a full pre-edit snapshot under `MeetingHistory`, and clears the obsolete summary and passage/voice assignments. Original Markdown is retained under `SourceTextHistory`. Summary generation remains paused until explicitly requested in Jottie. These tools do not invoke AI or publish content.
+
+For a transcript split from a continuous recording, `timestampOffsetSeconds: -1800` subtracts 30 minutes from every passage; offsets that create negative times are rejected. Run `list_calendar_events` for the relevant ISO8601 interval (maximum seven days), then supply a returned `eventID` to `set_meeting_calendar` on the same connection, along with `meetingID` and `expectedRevision`. `alignTitleAndStart: true` adopts the invitation title/start; omission keeps the recorded time/title. If this MCP process cannot access EventKit, a verified invitation from a connected calendar can be supplied as `calendarEvent` with `id`, a selected Jottie `calendarID`, `calendarTitle`, `title`, ISO8601 `start`/`end` and `invitees`. Calendar participants remain invitees, not confirmed speakers.
 
 ## SharePoint / OneDrive
 

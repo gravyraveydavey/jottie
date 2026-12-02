@@ -879,12 +879,12 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
             message = "Publishing enabled for \(folder.name) and its subfolders."
         } catch { message = error.localizedDescription }
     }
-    public func copyMCPConfig() {
+    public func copyMCPConfig(allowWrites: Bool = false) {
         let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? "jottie"
         let config = """
         [mcp_servers.jottie]
         command = "\(executable.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))"
-        args = ["mcp", "serve", "--library", "\(store.root.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))"]
+        args = ["mcp", "serve", "--library", "\(store.root.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))"\(allowWrites ? ", \"--allow-writes\"" : "")]
         """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(config, forType: .string)
