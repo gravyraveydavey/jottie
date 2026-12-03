@@ -133,6 +133,11 @@ private func googleFixture() async throws -> (URL, LibraryStore, GoogleMeetNotic
     #expect(extensionManifest["permissions"] as? [String] == ["nativeMessaging"])
     let scripts = try #require(extensionManifest["content_scripts"] as? [[String: Any]])
     #expect(scripts.first?["matches"] as? [String] == ["https://meet.google.com/*", "https://chat.google.com/*"])
+    let icons = try #require(extensionManifest["icons"] as? [String: String])
+    #expect(Set(icons.keys) == ["16", "32", "48", "128"])
+    for filename in icons.values {
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(filename).path))
+    }
     for (browser, directory, page) in [
         (GoogleMeetCompanionSetup.Browser.brave, "BraveSoftware/Brave-Browser", "brave://extensions"),
         (.chrome, "Google/Chrome", "chrome://extensions"),
