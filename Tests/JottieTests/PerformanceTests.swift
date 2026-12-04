@@ -154,6 +154,18 @@ func syntheticCatalogScaleMeasurements() async throws {
         #expect(summaries.count == size && page.count == 50)
         #expect(metrics.snapshot().counts["meetingRead"] == before["meetingRead"])
         print("Jottie synthetic scale: \(size) meetings / \(size * 100) passages; warm metadata + FTS page: \(elapsed)")
+        if ProcessInfo.processInfo.environment["JOTTIE_REPEAT_SCALE"] == "1" {
+            var samples: [Double] = []
+            for _ in 0..<9 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let rows = try await store.overviews()
+                let hits = try await store.searchOverviews(query)
+                samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+                #expect(rows.count == size && hits.count == 50)
+            }
+            #expect(metrics.snapshot().counts["meetingRead"] == before["meetingRead"])
+            print("JOTTIE_BENCH repeat_catalog_scale_\(size) \(samples)")
+        }
     }
 }
 
