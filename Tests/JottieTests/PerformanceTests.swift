@@ -1,8 +1,9 @@
+import Darwin
 import Foundation
 import SQLite3
 import Testing
 import JottieModels
-import JottieLibrary
+@testable import JottieLibrary
 import JottieKnowledge
 @testable import JottieUI
 
@@ -355,4 +356,24 @@ func syntheticCatalogScaleMeasurements() async throws {
         #expect(try await store.searchOverviews(query) == second)
     }
     #expect(metrics.snapshot().counts["projectionSQLFailure"] == nil)
+}
+
+@Test func fileStampsMatchExistingProjectionForFilesDirectoriesLinksAndMissingPaths() throws {
+    let root = try performanceRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("meeting.json"), link = root.appendingPathComponent("link")
+    try Data("synthetic".utf8).write(to: file)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+    func legacyStamp(_ url: URL) -> String {
+        guard let info = try? FileManager.default.attributesOfItem(atPath: url.path) else { return "missing" }
+        return "\(info[.size] ?? 0):\((info[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\(info[.systemFileNumber] ?? 0)"
+    }
+    for nanos in [0, 1, 28_999_140, 125_432_123, 999_999_915] {
+        let stamp = timespec(tv_sec: 1_796_385_175, tv_nsec: nanos)
+        let times = [stamp, stamp]
+        #expect(utimensat(AT_FDCWD, file.path, times, 0) == 0)
+        #expect(LibraryStore.fileStamp(file) == legacyStamp(file))
+    }
+    for url in [root, link, root.appendingPathComponent("missing")] {
+        #expect(LibraryStore.fileStamp(url) == legacyStamp(url))
+    }
 }

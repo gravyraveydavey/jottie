@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 import JottieModels
@@ -12,8 +13,18 @@ extension LibraryStore {
     // assertion after updating just one row. Reconciliation repairs interrupted
     // commits and legacy/external writers without decoding unchanged meetings.
     static func fileStamp(_ url: URL) -> String {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return "missing" }
-        return "\(attributes[.size] ?? 0):\((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\(attributes[.systemFileNumber] ?? 0)"
+        var info = stat()
+        let found = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return lstat(path, &info) == 0
+        }
+        guard found else { return "missing" }
+        // Match FileManager's persisted Date rounding through the Foundation epoch.
+        // Direct addition at the Unix epoch can change a stamp by one floating-point step.
+        let modified = info.st_mtimespec
+        let seconds = Double(modified.tv_sec) - Date.timeIntervalBetween1970AndReferenceDate
+        let date = Date(timeIntervalSinceReferenceDate: seconds + Double(modified.tv_nsec) / 1_000_000_000)
+        return "\(info.st_size):\(date.timeIntervalSince1970):\(info.st_ino)"
     }
     static func meetingStamp(_ directory: URL) -> String {
         (["meeting.json", "transcript.json", "transcript.md", "meeting.md", "SourceTextHistory"].map {
