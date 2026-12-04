@@ -62,6 +62,9 @@ public struct TranscriptCleanupPreferences: Codable, Sendable, Equatable {
 /// Builds readable turns without changing the saved transcript. Cross-label joins
 /// require the same confirmed person; unresolved shared channels stay separate.
 public enum TranscriptTurnAssembly {
+    // Compiling the Unicode word boundaries dominates cleanup on long transcripts.
+    private static let fillerExpression = try! NSRegularExpression(pattern: #"(?i)(?<![\p{L}\p{N}_-])(?:um+|uh+|erm+)(?![\p{L}\p{N}_-]|\s+huh\b)[,;:]?"#)
+
     public static func speakerKey(_ segment: Segment, meeting: Meeting) -> String {
         if meeting.speakerAttributions?[segment.id]?.method == "manual", meeting.speakerAttributions?[segment.id]?.name.isEmpty == true { return "unknown:" + segment.id }
         if let person = meeting.attribution(for: segment), !person.name.isEmpty {
@@ -71,9 +74,8 @@ public enum TranscriptTurnAssembly {
         return "voice:" + segment.speaker
     }
     public static func removingFillers(_ text: String) -> String {
-        let expression = try! NSRegularExpression(pattern: #"(?i)(?<![\p{L}\p{N}_-])(?:um+|uh+|erm+)(?![\p{L}\p{N}_-]|\s+huh\b)[,;:]?"#)
         var stripped = text
-        for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+        for match in fillerExpression.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let original = Range(match.range, in: text) else { continue }
             let token = text[original].filter(\.isLetter)
             // Ambiguous uppercase tokens may be technical acronyms (e.g. ERM).
