@@ -92,8 +92,14 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
         #expect(opened.hits.count == 100 && opened.selectedMeeting?.id == longMeetings.last?.id)
     }
     await model.reload()
-    try await sample("overview_catalog") { #expect(try await store.overviews().count == 182) }
-    try await sample("fts_page") { #expect(try await store.searchOverviews(query).count == 50) }
+    try await sample("overview_catalog") {
+        let rows = try await store.overviews()
+        #expect(rows.count == 182)
+    }
+    try await sample("fts_page") {
+        let hits = try await store.searchOverviews(query)
+        #expect(hits.count == 50)
+    }
     await sample("idle_window_poll") { await model.reload() }
 
     let jobs = (0..<24).map { (id: "analysis:synthetic-\($0):old:old", stage: "Meeting analysis") }
