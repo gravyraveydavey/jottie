@@ -96,7 +96,10 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     @Published public var hits: [OverviewHit] = []
     @Published public var folders: [Folder] = []
     @Published public var contexts: [UUID: FolderContext] = [:]
-    @Published public var jobs: [WorkStatus] = []
+    private var meetingWork = MeetingWorkStatus([])
+    @Published public var jobs: [WorkStatus] = [] {
+        didSet { meetingWork = MeetingWorkStatus(jobs) }
+    }
     @Published public var progress = ProcessingProgress()
     @Published public var selection = Set<UUID>() { didSet { scheduleDetailLoad() } }
     @Published public var focusedMeetingID: UUID? { didSet { scheduleDetailLoad() } }
@@ -110,7 +113,9 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     @Published public var recordingSettingsSection = "Capture"
     @Published public var integrationSettingsSection = "Calendars"
     @Published public var summarySettingsSection = "Automation"
-    @Published public var savedSettings = LibrarySettings()
+    @Published public var savedSettings = LibrarySettings() {
+        didSet { savedAnalysisRevision = savedSettings.analysisRevision }
+    }
     @Published public var location = "all"
     @Published public var settingsTab = "General"
     @Published public var query = ""
@@ -163,14 +168,14 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     }
     public var cleanupPromptRevision: String { TranscriptCleanupService.promptRevision }
     public func cleanupJob(for meeting: Meeting) -> WorkStatus? {
-        jobs.first { $0.id.hasPrefix("cleanup:\(meeting.id):") && $0.state == "running" }
+        meetingWork.runningCleanup(for: meeting.id)
     }
     public func isCleaning(_ meeting: Meeting) -> Bool { cleanupProcessingID == meeting.id || cleanupJob(for: meeting) != nil }
     public func cleanupStatus(for meeting: Meeting) -> String {
         cleanupJob(for: meeting)?.sectionProgress ?? (cleanupProcessingID == meeting.id ? cleanupProgress : "Preparing cleanup preview…")
     }
     public func summaryJob(for meeting: Meeting) -> WorkStatus? {
-        jobs.first { $0.id == "analysis:\(meeting.id):\(meeting.processingRevision):\(savedSettings.analysisRevision)" }
+        meetingWork.summary(for: meeting.id, processingRevision: meeting.processingRevision, promptRevision: savedAnalysisRevision)
     }
     public func isSummarizing(_ meeting: Meeting) -> Bool {
         summaryProcessingID == meeting.id || summaryJob(for: meeting)?.state == "running"
@@ -192,7 +197,7 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         guard let revision = meeting.analysis else { return "No generated summary yet" }
         if meeting.summaryNeedsIdentityRefresh { return "Speaker or meeting details changed · update available" }
         let basis = meeting.sourceMetadata?["transcriptManuallyEdited"] == "true" ? "Edited transcript" : meeting.cleanupOriginalSegments == nil ? "Original transcript" : "Cleaned transcript"
-        return revision.promptRevision == savedSettings.analysisRevision ? "Summary up to date · \(basis)" : "Earlier prompt · update available"
+        return revision.promptRevision == savedAnalysisRevision ? "Summary up to date · \(basis)" : "Earlier prompt · update available"
     }
     private func refreshWorkStatus() async {
         do {
@@ -348,14 +353,13 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
     public var settingsDirty: Bool { settings != savedSettings }
     @Published public private(set) var outdatedMeetings: [MeetingOverview] = []
     @Published public private(set) var staleFolders: [Folder] = []
-    private var savedAnalysisRevision = ""
+    private var savedAnalysisRevision = LibrarySettings().analysisRevision
     public var updateCount: Int { outdatedMeetings.count + staleFolders.count }
     public func folderMeetings(_ folder: Folder) -> [MeetingOverview] {
         let ids = LibraryStore.descendants(folder.id, in: folders)
         return meetings.filter { $0.folderID.map(ids.contains) == true }
     }
     private func recomputePresentation() {
-        savedAnalysisRevision = savedSettings.analysisRevision
         let outdated = meetings.filter { $0.promptRevision != savedAnalysisRevision }
         if outdatedMeetings != outdated { outdatedMeetings = outdated }
         let stale = folders.filter { folder in
@@ -397,11 +401,12 @@ public struct CaptureQueueItem: Identifiable, Equatable, Sendable {
         catch { message = error.localizedDescription }
     }
     public func isSummarizing(_ overview: MeetingOverview) -> Bool {
-        summaryProcessingID == overview.id || jobs.contains { $0.id == "analysis:\(overview.id):\(overview.transcriptRevision):\(savedAnalysisRevision)" && $0.state == "running" }
+        summaryProcessingID == overview.id || meetingWork.summary(for: overview.id, processingRevision: overview.processingRevision,
+            promptRevision: savedAnalysisRevision)?.state == "running"
     }
     public func processingStatus(for overview: MeetingOverview) -> String? {
         if isSummarizing(overview) { return "Updating summary…" }
-        if cleanupProcessingID == overview.id || jobs.contains(where: { $0.id.hasPrefix("cleanup:\(overview.id):") && $0.state == "running" }) { return "Cleaning transcript…" }
+        if cleanupProcessingID == overview.id || meetingWork.runningCleanup(for: overview.id) != nil { return "Cleaning transcript…" }
         return nil
     }
     public func exportPerformanceDiagnostics() {

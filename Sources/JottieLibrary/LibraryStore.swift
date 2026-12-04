@@ -12,6 +12,7 @@ public actor LibraryStore: MeetingRepository {
     var index: DatabaseQueue?
     var directoryConnection: PeopleDirectory?
     var projectionInitialized = false
+    var overviewSnapshot: OverviewSnapshot?
     var voiceRefreshRevision: String?
     var voiceRefreshReport: VoiceprintReport?
     public nonisolated let diagnostics: PerformanceDiagnostics
@@ -569,7 +570,9 @@ public actor LibraryStore: MeetingRepository {
     public func setParticipantContext(_ context: [ParticipantIdentity], meetingID: UUID) throws -> Meeting {
         try locked {
             var value = try meeting(meetingID)
-            value.participantContext = context.isEmpty ? nil : context
+            let updated = context.isEmpty ? nil : context
+            guard value.participantContext != updated else { return value }
+            value.participantContext = updated
             try commit(value)
             return value
         }

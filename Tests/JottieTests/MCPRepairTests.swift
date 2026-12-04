@@ -124,3 +124,38 @@ private func call(_ server: JottieServer, _ name: String, _ arguments: [String: 
     #expect(rediscovered.importedSummary == nil)
     #expect(rediscovered.originalTranscript == original.segments)
 }
+
+@Test func mcpSearchReflectsExternalCanonicalEditsOnBothConnectionModes() async throws {
+    for allowWrites in [false, true] {
+        let root = try repairRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LibraryStore(root: root)
+        let folder = Folder(name: "Synthetic")
+        try await store.saveFolder(folder)
+        var meeting = Meeting(sourceID: "source", title: "First title", segments: [
+            Segment(id: "s0", speaker: "them", text: "The launch is ready.")
+        ])
+        meeting.folderID = folder.id
+        try await store.save(meeting)
+        try await store.reconcile()
+        let fingerprint = LibraryStore.contextFingerprint(folder: folder, folders: [folder], meetings: [meeting])
+        try await store.saveContext(FolderContext(folderID: folder.id, inputRevision: fingerprint, overview: "Synthetic review"))
+        try await store.reconcile()
+        let server = try JottieServer(root: root, allowWrites: allowWrites)
+        let currentContext = try await call(server, "get_folder_context", ["folderID": .string(folder.id.uuidString)])
+        #expect(currentContext["stale"] as? Bool == false)
+        let page = try await call(server, "search_meetings", ["query": .string("launch"), "limit": .int(1)])
+        let hit = try #require((page["meetings"] as? [[String: String]])?.first)
+        #expect(hit["meetingID"] == meeting.id.uuidString && hit["revision"] == meeting.transcriptRevision)
+        #expect(hit["snippet"]?.contains("launch") == true && page["nextCursor"] as? String == "1")
+        meeting.title = "External rename"
+        meeting.analysis = AnalysisRevision(transcriptRevision: meeting.transcriptRevision, promptRevision: "synthetic",
+            analysis: Analysis(title: meeting.title, summary: "The launch is ready.",
+                               summaryEvidence: [Evidence(segmentID: "s0", quote: meeting.segments[0].text)]))
+        try Codec.encode(meeting).write(to: store.meetingDirectory(meeting.id).appendingPathComponent("meeting.json"), options: .atomic)
+        let changedContext = try await call(server, "get_folder_context", ["folderID": .string(folder.id.uuidString)])
+        #expect(changedContext["stale"] as? Bool == true)
+        let updated = try await call(server, "search_meetings", ["query": .string("External")])
+        #expect((updated["meetings"] as? [[String: String]])?.first?["title"] == meeting.title)
+    }
+}

@@ -185,8 +185,8 @@ public struct Meeting: Codable, Sendable, Equatable, Identifiable {
         return title
     }
     public var transcript: String {
-        let names = displaySpeakerNames
-        return segments.map { "[\($0.startMS / 60000):\(String(format: "%02d", $0.startMS / 1000 % 60))] \(names[$0.id] ?? "Unknown speaker"): \($0.text)" }
+        let speakers = TranscriptSpeakers(self)
+        return segments.map { "[\($0.startMS / 60000):\(String(format: "%02d", $0.startMS / 1000 % 60))] \(speakers.speaker(for: $0).name): \($0.text)" }
             .joined(separator: "\n\n")
     }
     public var markdown: String {

@@ -53,6 +53,10 @@ public struct ProcessingProgress: Sendable, Equatable {
 
 /// Operational state deliberately does not share the rebuildable search database.
 public actor WorkLedger {
+    public static func analysisJobID(for meetingID: UUID, processingRevision: String, promptRevision: String) -> String {
+        "analysis:\(meetingID):\(processingRevision):\(promptRevision)"
+    }
+
     private let queue: DatabaseQueue
     public init(root: URL) throws {
         try LibraryStore.directory(root)

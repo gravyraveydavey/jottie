@@ -91,12 +91,13 @@ public extension Meeting {
         return basis != summaryIdentityRevision
     }
     func attribution(for segment: Segment) -> SpeakerAttribution? {
-        if let value = speakerAttributions?[segment.id], value.method == "manual" { return value.name.isEmpty ? nil : value }
-        if let name = speakerNames[segment.speaker], !name.isEmpty {
-            return SpeakerAttribution(name: name, jobTitle: speakerRoles?[segment.speaker], method: "manual")
+        TranscriptSpeakers.attribution(speakerAttributions?[segment.id], label: labelAttribution(segment.speaker))
+    }
+    internal func labelAttribution(_ label: String) -> SpeakerAttribution? {
+        if let name = speakerNames[label], !name.isEmpty {
+            return SpeakerAttribution(name: name, jobTitle: speakerRoles?[label], method: "manual")
         }
-        if hasNamedSourceLabel(segment.speaker) { return SpeakerAttribution(name: segment.speaker, method: "transcript") }
-        return speakerAttributions?[segment.id].flatMap { $0.name.isEmpty ? nil : $0 }
+        return hasNamedSourceLabel(label) ? SpeakerAttribution(name: label, method: "transcript") : nil
     }
     func hasNamedSourceLabel(_ label: String) -> Bool {
         let words = NameAliases.normalise(label).split(separator: " ")
@@ -108,22 +109,22 @@ public extension Meeting {
     /// Directory lookup candidates are identities, not proof of invitation.
     var directoryIdentityCandidates: [String] {
         var seen = Set<String>()
-        let labels = Array(Set((cleanupOriginalSegments ?? []).map(\.speaker) + segments.map(\.speaker))).sorted().filter(hasNamedSourceLabel)
+        let labels = orderedSpeakerLabels.filter(hasNamedSourceLabel)
         let confirmed = Set((speakerAttributions ?? [:]).values.filter { ["manual", "source"].contains($0.method) }.map(\.name)).sorted()
         return (participants + labels + speakerNames.values.sorted() + confirmed).filter {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted
         }
     }
+    internal var orderedSpeakerLabels: [String] {
+        Set(segments.map(\.speaker)).union((cleanupOriginalSegments ?? []).map(\.speaker)).sorted()
+    }
     func unknownSpeakerName(_ label: String) -> String {
-        let labels = Array(Set((cleanupOriginalSegments ?? []).map(\.speaker) + segments.map(\.speaker))).sorted()
-        if label == "me unknown" { return "Unattributed microphone speech" }
-        return "Speaker \((labels.firstIndex(of: label) ?? 0) + 1)" + (label == "me" ? " (you)" : "")
+        TranscriptSpeakers.fallbackName(label, index: orderedSpeakerLabels.firstIndex(of: label) ?? 0)
     }
     func speakerName(for segment: Segment) -> String { attribution(for: segment)?.name ?? unknownSpeakerName(segment.speaker) }
     var displaySpeakerNames: [String: String] {
-        let labels = Array(Set((cleanupOriginalSegments ?? []).map(\.speaker) + segments.map(\.speaker))).sorted()
-        let unknown = Dictionary(uniqueKeysWithValues: labels.enumerated().map { ($0.element, ($0.element == "me unknown" ? "Unattributed microphone speech" : "Speaker \($0.offset + 1)" + ($0.element == "me" ? " (you)" : ""))) })
-        return Dictionary(uniqueKeysWithValues: segments.map { ($0.id, attribution(for: $0)?.name ?? unknown[$0.speaker] ?? "Unknown speaker") })
+        let speakers = TranscriptSpeakers(self)
+        return Dictionary(uniqueKeysWithValues: segments.map { ($0.id, speakers.speaker(for: $0).name) })
     }
     var undetectedInvitees: [InvitedSpeakerStatus] {
         let detected = reconciledSpeakers
@@ -147,32 +148,18 @@ public extension Meeting {
                 mentioned: entry.aliases.contains { transcript.contains(" " + $0 + " ") })
         }
     }
+    var reconciledSpeakerCount: Int {
+        let speakers = TranscriptSpeakers(self)
+        var directory = SpeakerRosterDirectory(participantContext ?? []), identities = Set<String>()
+        for segment in segments {
+            let speaker = speakers.speaker(for: segment)
+            identities.insert(directory.match(speaker.attribution, label: segment.speaker).key)
+        }
+        return identities.count
+    }
     var reconciledSpeakers: [ReconciledSpeaker] {
-        let labels = Array(Set((cleanupOriginalSegments ?? []).map(\.speaker) + segments.map(\.speaker))).sorted()
-        let unknown = Dictionary(uniqueKeysWithValues: labels.enumerated().map {
-            ($0.element, ($0.element == "me unknown" ? "Unattributed microphone speech" : "Speaker \($0.offset + 1)" + ($0.element == "me" ? " (you)" : "")))
-        })
-        var seen = Set<String>()
-        let people = (participantContext ?? []).filter { seen.insert($0.company + ":" + $0.employeeID).inserted }
-        var byAlias: [String: [Int]] = [:], byID: [String: [Int]] = [:]
-        var aliases: [[String]] = []
-        for (index, person) in people.enumerated() {
-            let values = Array(Set(NameAliases.all(name: person.name, aliases: person.aliases).map(NameAliases.normalise)))
-            aliases.append(values)
-            for value in values { byAlias[value, default: []].append(index) }
-            byID[person.employeeID, default: []].append(index)
-        }
-        // A long meeting repeats a handful of identities thousands of times.
-        // Prepare directory lookup once; never generate aliases or sort all labels per passage.
-        var matchedPeople: [String: Int] = [:]
-        func personIndex(_ value: SpeakerAttribution) -> Int? {
-            let key = value.employeeID.map { "id:" + $0 } ?? "name:" + value.name
-            if let cached = matchedPeople[key] { return cached >= 0 ? cached : nil }
-            let matches = value.employeeID.map { byID[$0] ?? [] } ?? byAlias[NameAliases.normalise(value.name)] ?? []
-            let index = matches.count == 1 ? matches[0] : -1
-            matchedPeople[key] = index
-            return index >= 0 ? index : nil
-        }
+        let speakers = TranscriptSpeakers(self)
+        var directory = SpeakerRosterDirectory(participantContext ?? [])
         var normalizedTranscript: String?
         func mentioned(_ values: [String]) -> Bool {
             if normalizedTranscript == nil {
@@ -182,12 +169,10 @@ public extension Meeting {
         }
         var rows: [ReconciledSpeaker] = [], rowIndex: [String: Int] = [:]
         for segment in segments {
-            let attribution = attribution(for: segment)
-            let name = attribution?.name ?? unknown[segment.speaker] ?? "Unknown speaker"
-            let match = attribution.flatMap(personIndex)
-            let person = match.map { people[$0] }
+            let (name, attribution) = speakers.speaker(for: segment)
+            let (match, key) = directory.match(attribution, label: segment.speaker)
+            let person = match.map { directory.people[$0] }
             let role = [attribution?.jobTitle, person?.jobTitle].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
-            let key = attribution.map { "person:" + ($0.employeeID ?? person?.employeeID ?? NameAliases.normalise($0.name)) } ?? "voice:" + segment.speaker
             if let index = rowIndex[key] {
                 rows[index].segmentIDs.append(segment.id)
                 if rows[index].jobTitle?.isEmpty != false { rows[index].jobTitle = role }
@@ -205,7 +190,7 @@ public extension Meeting {
                 if person.map({ participants.contains($0.invitee) }) == true || participants.contains(where: { NameAliases.mentions(name, in: $0) }) { sources.append("Meeting invite") }
                 if person != nil { sources.append("BambooHR") }
                 sources.append(attribution.method == "manual" ? "User assignment" : attribution.method == "transcript" ? "Transcript label" : attribution.method == "voice" ? "Voice match" : attribution.method == "source" ? "Confirmed microphone setup" : "AI inference")
-                if mentioned(match.map { aliases[$0] } ?? [NameAliases.normalise(name)]) { sources.append("Name mentioned") }
+                if mentioned(match.map { directory.aliases[$0] } ?? [NameAliases.normalise(name)]) { sources.append("Name mentioned") }
             }
             rowIndex[key] = rows.count
             rows.append(ReconciledSpeaker(id: key, label: segment.speaker, name: name,
@@ -213,6 +198,37 @@ public extension Meeting {
                 segmentIDs: [segment.id], sources: sources, evidence: attribution?.evidence ?? [], inferred: ["analysis", "identity"].contains(attribution?.method ?? "")))
         }
         return rows
+    }
+}
+
+/// Shared grouping for the detail header count and the evidence-rich Speakers tab.
+private struct SpeakerRosterDirectory {
+    let people: [ParticipantIdentity]
+    private(set) var aliases: [[String]] = []
+    private var byAlias: [String: [Int]] = [:], byID: [String: [Int]] = [:]
+    private var matches: [String: (index: Int?, key: String)] = [:]
+
+    init(_ context: [ParticipantIdentity]) {
+        var seen = Set<String>()
+        people = context.filter { seen.insert($0.company + ":" + $0.employeeID).inserted }
+        for (index, person) in people.enumerated() {
+            let values = Array(Set(NameAliases.all(name: person.name, aliases: person.aliases).map(NameAliases.normalise)))
+            aliases.append(values)
+            for value in values { byAlias[value, default: []].append(index) }
+            byID[person.employeeID, default: []].append(index)
+        }
+    }
+
+    mutating func match(_ attribution: SpeakerAttribution?, label: String) -> (index: Int?, key: String) {
+        guard let attribution else { return (nil, "voice:" + label) }
+        let lookup = attribution.employeeID.map { "id:" + $0 } ?? "name:" + attribution.name
+        if let cached = matches[lookup] { return cached }
+        let name = NameAliases.normalise(attribution.name)
+        let candidates = attribution.employeeID.map { byID[$0] ?? [] } ?? byAlias[name] ?? []
+        let index = candidates.count == 1 ? candidates.first : nil
+        let key = "person:" + (attribution.employeeID ?? index.map { people[$0].employeeID } ?? name)
+        matches[lookup] = (index, key)
+        return (index, key)
     }
 }
 

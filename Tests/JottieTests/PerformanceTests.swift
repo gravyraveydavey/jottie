@@ -26,8 +26,10 @@ private func performanceMeeting(_ index: Int, segments: Int = 30) -> Meeting {
     let before = metrics.snapshot().counts
     var query = SearchQuery(); query.limit = 10; query.text = "launch"
     #expect(try await store.searchOverviews(query).count == 10)
+    #expect(try await store.searchOverviews(query, checkExternalChanges: true).count == 10)
     _ = try await store.overviews(); _ = try await store.overviewRevision()
     let warm = metrics.snapshot().counts
+    #expect(warm["overviewDecode"] == before["overviewDecode"])
     #expect(warm["meetingRead"] == before["meetingRead"])
     #expect(warm["meetingScan"] == before["meetingScan"])
     #expect(warm["voiceReevaluation"] == nil)
@@ -263,4 +265,94 @@ func syntheticCatalogScaleMeasurements() async throws {
     #expect(metrics.snapshot().counts["meetingScan"] == before["meetingScan"])
     #expect(metrics.snapshot().counts["meetingRead"] == before["meetingRead"])
     #expect(metrics.snapshot().counts["canonicalCommit"] == before["canonicalCommit"])
+}
+
+@Test @MainActor func preparedMeetingAndItsCardFollowTheSameSummaryJob() async throws {
+    let root = try performanceRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let store = try LibraryStore(root: root)
+    var meeting = performanceMeeting(4)
+    meeting.preparation = PreparationState(sourceRevision: "before-edit", meeting: meeting, unresolved: [:])
+    try await store.save(meeting)
+    let coordinator = try KnowledgeCoordinator(store: store)
+    let model = LibraryViewModel(store: store, coordinator: coordinator,
+        account: MicrosoftAccount(), publisher: try GraphPublisher(tokens: MicrosoftAccount(), root: root))
+    let revision = try await store.settings().analysisRevision
+    let current = "analysis:\(meeting.id):before-edit:\(revision)"
+    let obsolete = "analysis:\(meeting.id):\(meeting.transcriptRevision):\(revision)"
+    #expect(try await coordinator.ledger.begin(obsolete, stage: "Meeting analysis"))
+    await model.reload()
+    let card = try #require(model.hits.first?.meeting)
+    #expect(!model.isSummarizing(meeting) && !model.isSummarizing(card))
+    #expect(try await coordinator.ledger.begin(current, stage: "Meeting analysis"))
+    await model.reload()
+    #expect(model.isSummarizing(meeting) && model.isSummarizing(card))
+    try await coordinator.ledger.finish(current)
+    let cleanup = "cleanup:\(meeting.id):manual"
+    #expect(try await coordinator.ledger.begin(cleanup, stage: "Transcript cleanup preview"))
+    await model.reload()
+    #expect(model.processingStatus(for: card) == "Cleaning transcript…")
+    #expect(model.isCleaning(meeting))
+}
+
+@Test func identicalDirectoryContextKeepsTheProjectionRevision() async throws {
+    let root = try performanceRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let metrics = PerformanceDiagnostics(), store = try LibraryStore(root: root, diagnostics: metrics)
+    let meeting = performanceMeeting(1)
+    try await store.save(meeting)
+    let before = try await store.overviewRevision()
+    let commits = metrics.snapshot().counts["canonicalCommit"]
+    let current = try await store.setParticipantContext([], meetingID: meeting.id)
+    #expect(current.participantContext == nil)
+    #expect(try await store.overviewRevision() == before)
+    #expect(metrics.snapshot().counts["canonicalCommit"] == commits)
+}
+
+@Test func overviewReadersSeeCommittedChangesFromOtherConnections() async throws {
+    let root = try performanceRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let writer = try LibraryStore(root: root)
+    var meeting = performanceMeeting(1)
+    try await writer.save(meeting)
+    let readers = try [LibraryStore(root: root), LibraryStore(root: root, readOnly: true)]
+    for reader in readers {
+        #expect(try await reader.overviews().first?.displayTitle == meeting.title)
+        #expect(try await reader.overviews().count == 1)
+    }
+    meeting.title = "Amended plan"
+    try await writer.save(meeting)
+    for reader in readers { #expect(try await reader.overviews().first?.displayTitle == meeting.title) }
+    try await writer.trash([meeting.id])
+    for reader in readers { #expect(try await reader.overviews().isEmpty) }
+}
+
+@Test func fullTextSnippetsFollowFilteredPageOrderAndCursor() async throws {
+    let root = try performanceRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let metrics = PerformanceDiagnostics(), store = try LibraryStore(root: root, diagnostics: metrics)
+    let folder = Folder(name: "Synthetic launches")
+    try await store.saveFolder(folder)
+    var filed = [Meeting]()
+    for index in 0..<8 {
+        var value = performanceMeeting(index)
+        value.startedAt = Date(timeIntervalSince1970: Double(index / 2))
+        value.folderID = index == 7 ? nil : folder.id
+        value.starred = index % 3 != 0
+        try await store.save(value)
+        if value.starred == true && value.folderID == folder.id { filed.append(value) }
+    }
+    for oldestFirst in [false, true] {
+        var query = SearchQuery(); query.text = "approved launch"; query.folderID = folder.id
+        query.starredOnly = true; query.oldestFirst = oldestFirst; query.limit = 2
+        let expected = filed.sorted {
+            if $0.startedAt == $1.startedAt { return $0.id.uuidString < $1.id.uuidString }
+            return oldestFirst ? $0.startedAt < $1.startedAt : $0.startedAt > $1.startedAt
+        }
+        let first = try await store.searchOverviews(query)
+        let last = try #require(first.last)
+        query.cursor = SearchCursor(startedAt: last.meeting.startedAt, id: last.id)
+        let second = try await store.searchOverviews(query)
+        #expect((first + second).map(\.id) == expected.map(\.id))
+        #expect((first + second).allSatisfy { $0.snippet.contains("launch") })
+        query.cursor = nil; query.offset = 2
+        #expect(try await store.searchOverviews(query) == second)
+    }
+    #expect(metrics.snapshot().counts["projectionSQLFailure"] == nil)
 }

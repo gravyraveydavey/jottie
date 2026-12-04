@@ -161,19 +161,20 @@ public actor KnowledgeCoordinator {
             return job.split(separator: ":").dropFirst().first.map(String.init)
         })
         var jobs: [(id: String, stage: String)] = []
+        var currentCleanups = Set<String>()
         for meeting in all {
-            if removedMeetings.contains(meeting.id.uuidString) { continue }
-            if meeting.analysisID == nil && !meeting.cleanupNeedsSummary {
-                jobs.append(("analysis:\(meeting.id):\(meeting.processingRevision):\(revision)", "Meeting analysis"))
+            let removed = removedMeetings.contains(meeting.id.uuidString)
+            if removed || !meeting.backgroundCleanupPending {
+                currentCleanups.insert("cleanup:\(meeting.id):\(meeting.transcriptRevision)")
             }
-            if meeting.backgroundCleanupPending {
-                // Old automatic AI cleanup is replaced by conservative preparation.
-                // Running manual previews retain their lease and are never interrupted.
-                try await ledger.supersede(prefix: "cleanup:\(meeting.id):", keeping: [])
+            if !removed && meeting.analysisID == nil && !meeting.cleanupNeedsSummary {
+                jobs.append((WorkLedger.analysisJobID(for: meeting.id, processingRevision: meeting.processingRevision,
+                                                      promptRevision: revision), "Meeting analysis"))
             }
         }
         try await ledger.enqueue(jobs)
-        try await ledger.supersede(prefix: "cleanup:", keeping: Set(all.map { "cleanup:\($0.id):\($0.transcriptRevision)" }))
+        // Obsolete automatic cleanups retire together. The ledger preserves running leases.
+        try await ledger.supersede(prefix: "cleanup:", keeping: currentCleanups)
     }
     public func run(updateNow: Bool = false, now: Date = Date()) async {
         guard !busy else { rerunRequested = true; return }
@@ -184,16 +185,17 @@ public actor KnowledgeCoordinator {
             _ = try await store.refreshVoiceMatches()
             let settings = try await store.settings()
             guard settings.analysisEnabled else { return }
+            let promptRevision = settings.analysisRevision
             let runner = CodexRunner(executable: settings.codexPath, model: settings.codexModel, effort: settings.codexEffort)
             let folders = try await store.folders()
             let allAtStart = try await store.overviews()
             let requested = Set(try await ledger.statuses().map(\.id))
-            let currentAnalysisJobs = Set(allAtStart.map { "analysis:\($0.id):\($0.processingRevision):\(settings.analysisRevision)" })
+            let currentAnalysisJobs = Set(allAtStart.map { WorkLedger.analysisJobID(for: $0.id, processingRevision: $0.processingRevision, promptRevision: promptRevision) })
             let waiting = allAtStart.filter {
                 ($0.analysisID == nil && !$0.cleanupNeedsSummary)
-                    || requested.contains("analysis:\($0.id):\($0.processingRevision):\(settings.analysisRevision)")
+                    || requested.contains(WorkLedger.analysisJobID(for: $0.id, processingRevision: $0.processingRevision, promptRevision: promptRevision))
             }
-            progressIDs = Set(waiting.map { "analysis:\($0.id):\($0.processingRevision):\(settings.analysisRevision)" })
+            progressIDs = Set(waiting.map { WorkLedger.analysisJobID(for: $0.id, processingRevision: $0.processingRevision, promptRevision: promptRevision) })
             try await ledger.supersede(prefix: "analysis:", keeping: currentAnalysisJobs)
             let checkContexts = try await ledger.claimMaintenance("folder-context", interval: Double(max(180, settings.refreshMinutes)) * 60, now: now, force: updateNow)
             if checkContexts {
@@ -210,12 +212,12 @@ public actor KnowledgeCoordinator {
             while true {
                 try Task.checkCancellation()
                 let currentSettings = try await store.settings()
-                guard currentSettings.analysisEnabled, currentSettings.analysisRevision == settings.analysisRevision else { break }
+                guard currentSettings.analysisEnabled, currentSettings.analysisRevision == promptRevision else { break }
                 try await discoverWork()
                 let latest = try await store.overviews()
                 let statuses = Dictionary(uniqueKeysWithValues: try await ledger.statuses().map { ($0.id, $0) })
                 let candidates = latest.compactMap { meeting -> (MeetingOverview, WorkStatus)? in
-                    let key = "analysis:\(meeting.id):\(meeting.processingRevision):\(settings.analysisRevision)"
+                    let key = WorkLedger.analysisJobID(for: meeting.id, processingRevision: meeting.processingRevision, promptRevision: promptRevision)
                     guard !visited.contains(key), let status = statuses[key], status.nextEligibleAt <= Date(),
                           status.state == "pending" || status.state == "deferred" || status.state == "running" else { return nil }
                     return (meeting, status)
@@ -244,7 +246,7 @@ public actor KnowledgeCoordinator {
                 await analyse(selected.0, settings: settings, folders: folders, using: analyzer)
             }
             let afterMeetings = try await store.settings()
-            guard afterMeetings.analysisEnabled, afterMeetings.analysisRevision == settings.analysisRevision else { return }
+            guard afterMeetings.analysisEnabled, afterMeetings.analysisRevision == promptRevision else { return }
             let contextInputs = try await store.overviews()
             let currentContextJobs = Set(folders.map {
                 "context:\($0.id):\(LibraryStore.contextFingerprint(folder: $0, folders: folders, overviews: contextInputs, settings: settings))"
@@ -262,7 +264,7 @@ public actor KnowledgeCoordinator {
                 for folder in folders.sorted(by: { depth($0) > depth($1) }) {
                     try Task.checkCancellation()
                     let currentSettings = try await store.settings()
-                    guard currentSettings.analysisEnabled, currentSettings.analysisRevision == settings.analysisRevision,
+                    guard currentSettings.analysisEnabled, currentSettings.analysisRevision == promptRevision,
                           currentSettings.contextRevision == settings.contextRevision else { return }
                     let all = try await store.overviews()
                     let fingerprint = LibraryStore.contextFingerprint(folder: folder, folders: folders, overviews: all, settings: settings)
@@ -351,7 +353,7 @@ public actor KnowledgeCoordinator {
         let settings = try await store.settings()
         guard settings.analysisEnabled else { throw JottieError.invalid("Enable Codex analysis in Library Settings.") }
         let value = try await store.meeting(id)
-        let key = "analysis:\(id):\(value.processingRevision):\(settings.analysisRevision)"
+        let key = WorkLedger.analysisJobID(for: id, processingRevision: value.processingRevision, promptRevision: settings.analysisRevision)
         try await ledger.reviveCancelled(prefix: "analysis:\(id):")
         try await ledger.reviveCancelled(prefix: "prepare:\(id):")
         try await ledger.supersede(prefix: "analysis:\(id):", keeping: [key])
@@ -487,7 +489,7 @@ public actor KnowledgeCoordinator {
         return try await store.setParticipantContext(context, meetingID: id)
     }
     private func analyse(_ meeting: MeetingOverview, settings: LibrarySettings, folders: [Folder], using analyzer: any MeetingAnalyzer) async {
-        let key = "analysis:\(meeting.id):\(meeting.processingRevision):\(settings.analysisRevision)"
+        let key = WorkLedger.analysisJobID(for: meeting.id, processingRevision: meeting.processingRevision, promptRevision: settings.analysisRevision)
         progressIDs.insert(key)
         do {
             let currentSettings = try await store.settings()

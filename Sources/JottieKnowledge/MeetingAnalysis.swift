@@ -27,9 +27,13 @@ public struct CodexAnalyzer: MeetingAnalyzer {
         let totalSections = chunks.count * 2 - 1
         var completed = 0
         if let jobID { try await ledger?.reportSections(jobID, completed: completed, total: totalSections) }
+        let speakers = TranscriptSpeakers(meeting)
         for chunk in chunks {
             struct Passage: Encodable { var id: String; var text: String; var speaker: String; var identitySource: String? }
-            let passages = chunk.map { Passage(id: $0.id, text: $0.text, speaker: meeting.speakerName(for: $0), identitySource: meeting.attribution(for: $0)?.method) }
+            let passages = chunk.map { segment in
+                let speaker = speakers.speaker(for: segment)
+                return Passage(id: segment.id, text: segment.text, speaker: speaker.name, identitySource: speaker.attribution?.method)
+            }
             let input = String(decoding: try Codec.encode(passages), as: UTF8.self)
             let instruction = """
             \(prompt)

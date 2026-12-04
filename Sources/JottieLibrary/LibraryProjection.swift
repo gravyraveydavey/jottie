@@ -3,6 +3,11 @@ import GRDB
 import JottieModels
 
 extension LibraryStore {
+    struct OverviewSnapshot {
+        let revision: String?
+        let meetings: [MeetingOverview]
+    }
+
     // Stamps describe individual sources, never a global "all rows are current"
     // assertion after updating just one row. Reconciliation repairs interrupted
     // commits and legacy/external writers without decoding unchanged meetings.
@@ -166,26 +171,47 @@ extension LibraryStore {
         guard try ensureProjection(), let index else { return "unavailable" }
         return try index.read { try String.fetchOne($0, sql: "SELECT value FROM projection_meta WHERE key='revision'") ?? "empty" }
     }
-    public func overviews() throws -> [MeetingOverview] {
+    public func overviews(checkExternalChanges: Bool = false) throws -> [MeetingOverview] {
         let span = diagnostics.begin(.browse); defer { diagnostics.end(span) }
-        guard try ensureProjection(), let index else { return try meetings().map(MeetingOverview.init) }
-        return try index.read { db in
-            try Row.fetchAll(db, sql: "SELECT overview,started FROM meeting_catalog ORDER BY started DESC,id").map { row in
-                var value = try Codec.decode(MeetingOverview.self, from: row["overview"])
-                value.startedAt = Date(timeIntervalSince1970: row["started"])
-                return value
-            }
+        if try ensureProjection(checkExternalChanges: checkExternalChanges), let index {
+            let previous = overviewSnapshot
+            do {
+                let snapshot = try index.read { db in
+                    // Read the token and rows in the same SQLite snapshot. During repair,
+                    // rows can change between transactions before the next token is published.
+                    let revision = try String.fetchOne(db, sql: """
+                        SELECT value FROM projection_meta WHERE key='revision'
+                          AND (SELECT value FROM projection_meta WHERE key='complete')='1'
+                        """)
+                    if let revision, let previous, previous.revision == revision { return previous }
+                    let meetings = try self.diagnostics.measure(.overviewDecode) {
+                        try Row.fetchAll(db, sql: "SELECT overview,started FROM meeting_catalog ORDER BY started DESC,id")
+                            .map(Self.decodeOverview)
+                    }
+                    return OverviewSnapshot(revision: revision, meetings: meetings)
+                }
+                overviewSnapshot = snapshot.revision == nil ? nil : snapshot
+                return snapshot.meetings
+            } catch { diagnostics.measure(.projectionSQLFailure) { } }
         }
+        overviewSnapshot = nil
+        return try meetings().map(MeetingOverview.init)
+    }
+    private static func decodeOverview(_ row: Row) throws -> MeetingOverview {
+        var overview = try Codec.decode(MeetingOverview.self, from: row["overview"])
+        overview.startedAt = Date(timeIntervalSince1970: row["started"])
+        return overview
     }
     func projectedHits(_ query: SearchQuery) throws -> [Row] {
         guard let index else { return [] }
         var sql = "SELECT m.id,m.overview,m.started,'' AS excerpt FROM meeting_catalog m"
         var predicates: [String] = [], args: [DatabaseValue] = []
         let terms = query.text.split(whereSeparator: \.isWhitespace).map(String.init)
-        if !terms.isEmpty {
-            sql = "SELECT m.id,m.overview,m.started,snippet(meeting_search,-1,'','',' … ',24) AS excerpt FROM meeting_catalog m JOIN meeting_search ON meeting_search.rowid=m.rowid"
+        let match = terms.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " AND ")
+        if !match.isEmpty {
+            sql = "SELECT m.rowid FROM meeting_catalog m JOIN meeting_search ON meeting_search.rowid=m.rowid"
             predicates.append("meeting_search MATCH ?")
-            args.append(terms.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " AND ").databaseValue)
+            args.append(match.databaseValue)
         }
         if query.inbox { predicates.append("m.folderID IS NULL") }
         if query.starredOnly { predicates.append("m.starred=1") }
@@ -205,18 +231,30 @@ extension LibraryStore {
             args += [cursor.startedAt.timeIntervalSince1970.databaseValue, cursor.startedAt.timeIntervalSince1970.databaseValue, cursor.id.uuidString.databaseValue]
         }
         if !predicates.isEmpty { sql += " WHERE " + predicates.joined(separator: " AND ") }
-        sql += " ORDER BY m.started " + (query.oldestFirst ? "ASC" : "DESC") + ",m.id LIMIT ? OFFSET ?"
+        let order = "ORDER BY m.started " + (query.oldestFirst ? "ASC" : "DESC") + ",m.id"
+        sql += " " + order + " LIMIT ? OFFSET ?"
         args += [min(100, max(1, query.limit)).databaseValue, max(0, query.offset).databaseValue]
+        if !match.isEmpty {
+            // SQLite otherwise formats a snippet for every candidate entering its date sort.
+            // Apply all filters and pagination to rowids, then ask FTS for just those snippets.
+            sql = """
+                WITH page(rowid) AS MATERIALIZED (\(sql))
+                SELECT m.id,m.overview,m.started,snippet(meeting_search,-1,'','',' … ',24) AS excerpt
+                FROM page CROSS JOIN meeting_catalog m ON m.rowid=page.rowid
+                CROSS JOIN meeting_search ON meeting_search.rowid=m.rowid
+                WHERE meeting_search MATCH ? \(order)
+                """
+            args.append(match.databaseValue)
+        }
         let statement = sql, bindings = StatementArguments(args)
         return try diagnostics.measure(.catalogQuery) { try index.read { try Row.fetchAll($0, sql: statement, arguments: bindings) } }
     }
-    public func searchOverviews(_ query: SearchQuery) throws -> [OverviewHit] {
+    public func searchOverviews(_ query: SearchQuery, checkExternalChanges: Bool = false) throws -> [OverviewHit] {
         let span = diagnostics.begin(.browse); defer { diagnostics.end(span) }
-        if try ensureProjection() {
+        if try ensureProjection(checkExternalChanges: checkExternalChanges) {
             do {
                 return try projectedHits(query).map { row in
-                    var overview = try Codec.decode(MeetingOverview.self, from: row["overview"])
-                    overview.startedAt = Date(timeIntervalSince1970: row["started"])
+                    let overview = try Self.decodeOverview(row)
                     let snippet: String = row["excerpt"]
                     return OverviewHit(meeting: overview, snippet: snippet.isEmpty ? overview.excerpt : snippet)
                 }

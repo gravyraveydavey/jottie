@@ -82,7 +82,8 @@ import JottieLibrary
             .onChange(of: meeting.transcriptRevision) { _, _ in showOriginalTranscript = false }
     }
     private var documentHeader: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let speakersLabel = Label("\(meeting.reconciledSpeakerCount) speaker entries", systemImage: "person.2")
+        return VStack(alignment: .leading, spacing: 18) {
             Label("MEETING NOTES", systemImage: "doc.text").font(JottieStyle.font(11, .medium)).tracking(1.1).foregroundStyle(JottieStyle.muted)
             Text(meeting.displayTitle).font(JottieStyle.font(30, .semibold)).tracking(-0.7).lineSpacing(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             ViewThatFits(in: .horizontal) {
@@ -94,7 +95,6 @@ import JottieLibrary
     }
     private var dateLabel: some View { Label(meeting.startedAt.formatted(.dateTime.day().month(.abbreviated).year()), systemImage: "calendar") }
     private var timeLabel: some View { Label(meeting.startedAt.formatted(.dateTime.hour().minute()) + (meeting.durationLabel.map { " · " + $0 } ?? ""), systemImage: "clock") }
-    private var speakersLabel: some View { Label("\(meeting.reconciledSpeakers.count) speaker entries", systemImage: "person.2") }
     private var summary: some View {
         VStack(alignment: .leading, spacing: 32) {
             HStack {
@@ -161,18 +161,18 @@ import JottieLibrary
                 Text(PreparationMessage.warning("transcript_edit_partial")).font(JottieStyle.font(12)).foregroundStyle(JottieStyle.muted)
             }
             let displayed = transcriptMeeting
-            let displayNames = displayed.displaySpeakerNames
+            let speakers = TranscriptSpeakers(displayed)
             ForEach(displayed.segments) { segment in
                 HStack(alignment: .top, spacing: 18) {
                     Text(String(format: "%02d:%02d", segment.startMS / 60000, segment.startMS / 1000 % 60))
                         .font(JottieStyle.mono()).foregroundStyle(JottieStyle.muted).padding(.top, 1).frame(width: 38, alignment: .leading).onTapGesture { activeTranscriptPassage = nil }
                     VStack(alignment: .leading, spacing: 10) {
                         if showOriginalTranscript {
-                            Text(displayNames[segment.id] ?? "Unknown speaker").font(JottieStyle.font(12, .semibold))
+                            Text(speakers.speaker(for: segment).name).font(JottieStyle.font(12, .semibold))
                             prose(segment.text)
                         } else {
                             TranscriptSpeakerLabel(model: model, meeting: meeting, label: segment.speaker,
-                                name: displayNames[segment.id] ?? "Unknown speaker") { activeTranscriptPassage = nil }
+                                name: speakers.speaker(for: segment).name) { activeTranscriptPassage = nil }
                             InlineTranscriptText(model: model, meetingID: meeting.id, segment: segment, activePassage: $activeTranscriptPassage)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)

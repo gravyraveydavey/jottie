@@ -126,10 +126,10 @@ public actor JottieServer {
                 }
             }
             query.offset = offset; query.limit = limit
-            let hits = try await store.search(query)
+            let hits = try await store.searchOverviews(query, checkExternalChanges: true)
             result = ["meetings": hits.map {
                 ["meetingID": $0.id.uuidString, "title": $0.meeting.displayTitle, "snippet": $0.snippet,
-                 "revision": $0.meeting.analysis?.id ?? $0.meeting.transcriptRevision, "source": "jottie://meeting/\($0.id)"]
+                 "revision": $0.meeting.analysisID ?? $0.meeting.transcriptRevision, "source": "jottie://meeting/\($0.id)"]
             }, "nextCursor": hits.count == limit ? String(offset + hits.count) as Any : NSNull()]
         case "get_meeting":
             let meeting = try await store.meeting(uuid("meetingID"))
@@ -149,12 +149,18 @@ public actor JottieServer {
             let revision = view == "original" ? meeting.originalTranscriptRevision : meeting.transcriptRevision
             if view == "original" { meeting.segments = meeting.originalTranscript }
             let parts = Array(meeting.segments.dropFirst(offset).prefix(limit))
-            let displayNames = meeting.displaySpeakerNames
+            let speakers = TranscriptSpeakers(meeting)
+            let sources = view == "original" ? [:] : meeting.transcriptSourceSegmentIDs ?? [:]
+            var sourceIDs: [String: [String]] = [:], attributions: [String: SpeakerAttribution] = [:]
+            for segment in parts {
+                sourceIDs[segment.id] = sources[segment.id]
+                attributions[segment.id] = meeting.speakerAttributions?[segment.id]
+            }
             result = ["meetingID": meeting.id.uuidString, "revision": revision, "view": view,
                       "cleanupRevision": meeting.activeCleanup?.id as Any? ?? NSNull(),
-                      "segments": try json(parts), "sourceSegmentIDs": (view == "original" ? [:] : (meeting.transcriptSourceSegmentIDs ?? [:])).filter { key, _ in parts.contains { $0.id == key } }, "speakerNames": meeting.speakerNames,
-                      "speakerAttributions": try json((meeting.speakerAttributions ?? [:]).filter { key, _ in parts.contains { $0.id == key } }),
-                      "displayNames": Dictionary(uniqueKeysWithValues: parts.map { ($0.id, displayNames[$0.id] ?? "Unknown speaker") }),
+                      "segments": try json(parts), "sourceSegmentIDs": sourceIDs, "speakerNames": meeting.speakerNames,
+                      "speakerAttributions": try json(attributions),
+                      "displayNames": Dictionary(uniqueKeysWithValues: parts.map { ($0.id, speakers.speaker(for: $0).name) }),
                       "speakerRevision": meeting.speakerRevision,
                       "nextCursor": offset + parts.count < meeting.segments.count ? String(offset + parts.count) as Any : NSNull()]
         case "list_folders":
@@ -168,7 +174,7 @@ public actor JottieServer {
             let folders = try await store.folders()
             guard let folder = folders.first(where: { $0.id == id }) else { throw JottieError.invalid("Unknown folder.") }
             let context = try await store.context(id)
-            let fingerprint = LibraryStore.contextFingerprint(folder: folder, folders: folders, meetings: try await store.meetings(), settings: try await store.settings())
+            let fingerprint = LibraryStore.contextFingerprint(folder: folder, folders: folders, overviews: try await store.overviews(checkExternalChanges: true), settings: try await store.settings())
             result = ["folderID": id.uuidString, "context": try context.map(json) ?? NSNull(),
                       "stale": context?.inputRevision != fingerprint]
         case "list_calendar_events":

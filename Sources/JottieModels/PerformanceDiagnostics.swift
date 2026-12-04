@@ -21,7 +21,7 @@ public final class PerformanceDiagnostics: @unchecked Sendable {
     public enum Operation: String, Codable, Sendable, CaseIterable {
         case meetingRead, meetingScan, projectionReconcile, projectionRebuild, browse, searchFallback
         case lockWait, lockHeld, voiceReevaluation, voiceCacheHit, directoryOpen, directorySnapshot
-        case canonicalCommit, projectionWrite, catalogQuery, voiceScoring
+        case canonicalCommit, projectionWrite, overviewDecode, catalogQuery, voiceScoring
         case overviewReload, speakerAssignment, detailLoad, projectionUnavailable, projectionStale, projectionSQLFailure
         case modelValidationFailure, identityInference, transcriptPreparation, summaryGeneration
     }

@@ -146,3 +146,36 @@ private func queuedCapture(_ root: URL) throws -> URL {
     #expect(remaining.allSatisfy { $0.state == "held" && $0.attempts == 5 })
     #expect(try await store.meeting(old.id).analysis == nil)
 }
+
+@Test func discoveryKeepsCurrentManualCleanupAndRunningLeasesWhenRetiringOldJobs() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("jottie-cleanup-discovery-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try LibraryStore(root: root)
+    var settings = LibrarySettings(); settings.analysisEnabled = true
+    try await store.saveSettings(settings)
+    let coordinator = try KnowledgeCoordinator(store: store)
+    let ledger = await coordinator.ledger
+    var expected = Set<String>()
+    for mode in ["legacy", "manual", "removed"] {
+        var meeting = Meeting(sourceID: mode, title: mode,
+                              segments: [Segment(id: "s0", speaker: "them", text: "Ready.")])
+        if mode != "manual" { meeting.sourceMetadata = ["backgroundCleanupRevision": meeting.transcriptRevision] }
+        try await store.save(meeting)
+        let key = "cleanup:\(meeting.id):\(meeting.transcriptRevision)"
+        let running = "cleanup:\(meeting.id):leased"
+        try await ledger.enqueue(key, stage: "Transcript cleanup")
+        try await ledger.enqueue("cleanup:\(meeting.id):obsolete", stage: "Transcript cleanup")
+        #expect(try await ledger.begin(running, stage: "Transcript cleanup preview"))
+        expected.insert(running)
+        if mode == "removed" {
+            let summary = "analysis:\(meeting.id):\(meeting.processingRevision):\(settings.analysisRevision)"
+            try await ledger.enqueue(summary, stage: "Meeting analysis")
+            try await ledger.remove(summary)
+        }
+        if mode != "legacy" { expected.insert(key) }
+    }
+    try await coordinator.discoverWork()
+    let outstanding = try await ledger.statuses().filter(\.isTranscriptCleanup)
+    #expect(Set(outstanding.map(\.id)) == expected)
+    #expect(outstanding.filter { $0.state == "running" }.count == 3)
+}

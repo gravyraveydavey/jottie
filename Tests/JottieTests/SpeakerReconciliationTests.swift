@@ -221,3 +221,24 @@ private actor SpeakerPromptRunner: StructuredRunner {
     #expect(rows.count == 2 && rows.allSatisfy { $0.segmentIDs.count == 600 })
     #expect(elapsed < .seconds(2), "Long-meeting presentation must not repeatedly generate aliases per passage: \(elapsed)")
 }
+
+@Test func transcriptSpeakerLookupPreservesSourceNumberingAndIdentityGrouping() {
+    let labels = ["them 2", "them 1", "me unknown", "Jordan Example", "them 1", "me"]
+    var meeting = Meeting(sourceID: "synthetic-lookups", title: "Review",
+        segments: labels.enumerated().map { Segment(id: "s\($0.offset)", speaker: $0.element, text: "Agreed.") },
+        speakerNames: ["them 2": "Jordan Example", "me": "Host"])
+    meeting.cleanupOriginalSegments = [Segment(id: "old", speaker: "earlier", text: "Original.")]
+    meeting.speakerAttributions = [
+        "s0": SpeakerAttribution(name: "", method: "manual"),
+        "s1": SpeakerAttribution(name: "Jordy", method: "identity"),
+        "s3": SpeakerAttribution(name: "Old guess", method: "identity"),
+        "s5": SpeakerAttribution(name: "Jordan Example", employeeID: "person-1", method: "manual")
+    ]
+    meeting.participantContext = [ParticipantIdentity(invitee: "Jordan", employeeID: "person-1", name: "Jordan Example", workEmail: nil,
+        jobTitle: nil, company: "Example", matchedBy: "name", syncedAt: Date(), aliases: ["Jordy"])]
+    let speakers = TranscriptSpeakers(meeting)
+    let names = meeting.segments.map { speakers.speaker(for: $0).name }
+    #expect(names == ["Speaker 6", "Jordy", "Unattributed microphone speech", "Jordan Example", "Speaker 5", "Jordan Example"])
+    #expect(meeting.segments.allSatisfy { speakers.speaker(for: $0).attribution == meeting.attribution(for: $0) })
+    #expect(meeting.reconciledSpeakerCount == 4 && meeting.reconciledSpeakerCount == meeting.reconciledSpeakers.count)
+}
