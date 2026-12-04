@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import JottieModels
 
 /// How this copy of jottie is running: as `Jottie.app`, or as the bare binary
 /// it used to be.
@@ -14,24 +15,7 @@ enum Runtime {
     /// executable. `Bundle.main` answers for both, so the question is asked of
     /// the path rather than of the identifier — a binary with an embedded
     /// Info.plist has an identifier too.
-    static var appBundle: Bundle? {
-        if Bundle.main.bundleURL.pathExtension == "app" { return Bundle.main }
-
-        // `~/.local/bin/jottie` is a symlink into the bundle, and Foundation
-        // answers for the path it was invoked through — which is a plain
-        // directory. Follow the link before deciding: the CLI running out of
-        // the bundle is the same program as the app, and registering a login
-        // item depends on knowing that.
-        guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
-            return nil
-        }
-        let bundleURL = executable
-            .deletingLastPathComponent()  // MacOS
-            .deletingLastPathComponent()  // Contents
-            .deletingLastPathComponent()  // Jottie.app
-        guard bundleURL.pathExtension == "app" else { return nil }
-        return Bundle(url: bundleURL)
-    }
+    static var appBundle: Bundle? { .jottieApplication }
 
     static var isBundled: Bool { appBundle != nil }
 

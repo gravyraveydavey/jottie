@@ -1,4 +1,5 @@
 import AppKit
+import JottieModels
 
 /// Jottie's About window: product description, creator and source repository.
 @MainActor
@@ -112,11 +113,8 @@ final class AboutWindow: NSObject {
     /// The version, as the bundle knows it. Nil for a bare build, which has
     /// no `Info.plist` to have been stamped by `make app`.
     static var versionLine: String? {
-        guard let info = Runtime.appBundle?.infoDictionary,
-              let short = info["CFBundleShortVersionString"] as? String
-        else { return nil }
-        let build = info["CFBundleVersion"] as? String
-        let number = build.map { "\(short) (\($0))" } ?? short
+        guard let short = AppBuild.current.version else { return nil }
+        let number = AppBuild.current.number.map { "\(short) (\($0))" } ?? short
         return localised("Version \(number)", "Версия \(number)")
     }
 

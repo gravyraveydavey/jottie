@@ -6,6 +6,23 @@ import JottieLibrary
 import JottieKnowledge
 @testable import JottieUI
 
+@Test func settingsVersionDistinguishesBuildsOfTheSameRelease() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for build in ["101", "102"] {
+        let app = root.appendingPathComponent("Build\(build).app")
+        let contents = app.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": "test.jottie.build\(build)", "CFBundlePackageType": "APPL",
+                    "CFBundleShortVersionString": "1.2.3", "CFBundleVersion": build]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: contents.appendingPathComponent("Info.plist"))
+        let bundle = try #require(Bundle(url: app))
+        #expect(AppBuild(bundle: bundle).displayValue == "1.2.3 (build \(build))")
+    }
+    #expect(AppBuild(bundle: nil).displayValue == "Development build")
+}
+
 @Test func starredSearchPaginatesSortsAndSurvivesRebuild() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

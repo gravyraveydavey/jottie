@@ -107,6 +107,9 @@ import JottieKnowledge
     }
     private var general: some View {
         VStack(alignment: .leading, spacing: 24) {
+            LabeledContent("Jottie version") {
+                Text(verbatim: AppBuild.current.displayValue).textSelection(.enabled)
+            }
             JottieSection(title: "Appearance") {
                 Picker("Theme", selection: $model.appearance) { Text("System").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark") }.frame(maxWidth: 300)
             }

@@ -93,7 +93,7 @@ public final class PerformanceDiagnostics: @unchecked Sendable {
                 recentP50: percentile(0.50), recentP95: percentile(0.95), recentP99: percentile(0.99))
         }
         return Snapshot(operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,
-            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development",
-            build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development", metrics: metrics, samples: samples, counts: counts)
+            appVersion: AppBuild.current.version ?? "development", build: AppBuild.current.number ?? "development",
+            metrics: metrics, samples: samples, counts: counts)
     }
 }
