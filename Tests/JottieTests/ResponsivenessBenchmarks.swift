@@ -66,6 +66,7 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
     for index in 0..<180 {
         var meeting = conversation(index, passages: 60)
         meeting.folderID = folder.id
+        if index == 17 { meeting.title += " oneoffmarker" }
         meeting.analysis = AnalysisRevision(transcriptRevision: meeting.transcriptRevision, promptRevision: revision,
             analysis: Analysis(title: meeting.title, summary: "The launch is ready.",
                                summaryEvidence: [Evidence(segmentID: "s0", quote: meeting.segments[0].text)]))
@@ -73,6 +74,10 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
     }
     let longMeetings = [conversation(180, passages: 600, prepared: true), conversation(181, passages: 600, prepared: true)]
     for meeting in longMeetings { try await store.save(meeting) }
+    let folderRevision = LibraryStore.contextFingerprint(folder: folder, folders: [folder],
+        overviews: try await store.overviews(), settings: settings)
+    try await store.saveContext(FolderContext(folderID: folder.id, inputRevision: folderRevision, overview: "Synthetic launch reviews"))
+    try await store.reconcile()
     let coordinator = try KnowledgeCoordinator(store: store)
     let model = try newModel(store, coordinator)
     let server = try JottieServer(root: root)
@@ -100,10 +105,19 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
         let hits = try await store.searchOverviews(query)
         #expect(hits.count == 50)
     }
+    var rare = query
+    rare.text = "oneoffmarker"
+    try await sample("fts_single_match") {
+        let hits = try await store.searchOverviews(rare)
+        #expect(hits.count == 1 && hits[0].meeting.displayTitle.contains("oneoffmarker"))
+    }
     await sample("idle_window_poll") { await model.reload() }
 
-    let jobs = (0..<24).map { (id: "analysis:synthetic-\($0):old:old", stage: "Meeting analysis") }
+    let jobs = model.meetings.filter { $0.folderID == folder.id }.prefix(24).map {
+        (id: "analysis:\($0.id):\($0.processingRevision):\(revision)", stage: "Meeting analysis")
+    }
     try await coordinator.ledger.enqueue(jobs)
+    #expect(try await coordinator.ledger.begin(jobs[0].id, stage: jobs[0].stage))
     await model.reload()
     try await sample("mcp_search_page") {
         let output = try await server.call(name: "search_meetings", arguments: ["query": .string("launch"), "limit": .int(50)])
@@ -115,7 +129,7 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
     }
     try await sample("mcp_folder_context") {
         let output = try await server.call(name: "get_folder_context", arguments: ["folderID": .string(folder.id.uuidString)])
-        #expect(output.contains("\"stale\":true"))
+        #expect(output.contains("\"stale\":false"))
     }
     var selection = 0
     await sample("select_to_model") {
@@ -125,7 +139,7 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
         #expect(model.selectedMeeting?.id == longMeetings[selection].id)
     }
     await sample("list_status_100_cards") {
-        #expect(model.hits.filter { model.processingStatus(for: $0.meeting) != nil }.isEmpty)
+        #expect(model.hits.filter { model.processingStatus(for: $0.meeting) != nil }.count == 1)
     }
     await sample("selected_summary_status") {
         #expect(model.summaryStatus(for: longMeetings[selection]) == "No generated summary yet")
@@ -151,6 +165,12 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
     try await sample("select_to_native_bitmap", renderSelection)
     model.jobs = []
     try await sample("select_to_native_bitmap_empty_queue", renderSelection)
+    try await sample("save_to_visible") {
+        let row = try #require(model.hits.first { $0.id == longMeetings[selection].id }?.meeting)
+        await model.toggleStar(row)
+        #expect(model.selectedMeeting?.starred == !row.starred)
+        #expect(model.hits.first { $0.id == row.id }?.meeting.starred == !row.starred)
+    }
     try await sample("discover_imported_work") {
         try await coordinator.discoverWork()
         #expect(try await coordinator.ledger.statuses().count == 26)
