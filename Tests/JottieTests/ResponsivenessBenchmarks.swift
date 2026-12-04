@@ -80,6 +80,12 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
     query.text = "launch"
     query.limit = 50
 
+    try await sample("open_library_new_connection") {
+        let reopened = try LibraryStore(root: root, diagnostics: PerformanceDiagnostics())
+        let opened = try newModel(reopened, KnowledgeCoordinator(store: reopened))
+        await opened.reload()
+        #expect(opened.hits.count == 100 && opened.selectedMeeting?.id == longMeetings.last?.id)
+    }
     try await sample("first_library_model") {
         let opened = try newModel(store, coordinator)
         await opened.reload()
@@ -124,7 +130,7 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
     defer { window.close() }
     let view = NSHostingView(rootView: MeetingDetailPane(model: model, meeting: longMeetings[selection]))
     window.contentView = view
-    try await sample("select_to_native_bitmap") {
+    func renderSelection() async throws {
         selection = 1 - selection
         model.select(longMeetings[selection].id)
         await model.loadSelectedMeeting()
@@ -136,6 +142,9 @@ private struct BenchmarkSummaryRunner: StructuredRunner {
         view.cacheDisplay(in: view.bounds, to: bitmap)
         #expect(bitmap.pixelsWide >= 760)
     }
+    try await sample("select_to_native_bitmap", renderSelection)
+    model.jobs = []
+    try await sample("select_to_native_bitmap_empty_queue", renderSelection)
     try await sample("discover_imported_work") {
         try await coordinator.discoverWork()
         #expect(try await coordinator.ledger.statuses().count == 26)
