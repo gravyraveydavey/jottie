@@ -11,6 +11,11 @@
 - Read docs/jottie-pilot.md and docs/jottie-microsoft.md for current behaviour. Inherited upstream reference documents describe features that may be disabled in Jottie.
 - Upstream update/analytics connections and the Makefile's public-release targets are disabled. Configure Jottie's own release ownership before enabling publication.
 
+## Architecture and performance
+
+- Run `scripts/lint-architecture.sh` with deslop-please installed to check the tracked JavaScript and Python. Its temporary workspace keeps SwiftPM dependencies out of the scan. Review Swift changes for the same duplicated decisions and overly broad interfaces.
+- Start at `LibraryViewModel` for a meeting selection, `LibraryProjection` for browsing/search, and `KnowledgeCoordinator` for background work. Exercise those entry points with the opt-in synthetic release benchmarks in `Tests/JottieTests/ResponsivenessBenchmarks.swift`.
+
 ## Windows release source
 
 - The current Windows app and release scripts live on `origin/codex/ready-0.6.3`, including the versioned installer implementation merged in PR #29. The branch name reflects its origin, not the version of the next release.

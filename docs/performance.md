@@ -1,5 +1,7 @@
 # Library performance
 
+See the [deslop-please branch benchmark report](benchmarks/deslop-performance.md) for release timings of meeting selection, native rendering, MCP search, and local processing.
+
 Jottie retains canonical meeting JSON and immutable histories. `search.sqlite` is a disposable browse/search projection. `work.sqlite`, publication receipts, local directory aliases and encrypted voice evidence must not be deleted to repair search. SQLite/GRDB remain the local storage stack; this change does not enable WAL or introduce a server dependency.
 
 ## Interactive reads and maintenance
